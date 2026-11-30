@@ -101,6 +101,23 @@ describe('설정 저장', () => {
     expect(configFor('openai').apiKey).toBe('sk-o')
     expect(loadSettings().rememberKey).toBe(false)
   })
+  it('키를 지우면 "연결 안 됨"이 된다 (테스트 모드로 몰래 바뀌지 않음)', () => {
+    setTestMode(true)
+    saveConfig({ provider: 'openai', apiKey: 'sk-o', modelLight: 'mini' })
+    // 예전 화면의 "키 지우기"와 같은 순서
+    clearApiKey()
+    saveConfig({ ...loadConfig(), apiKey: '' })
+    expect(loadConfig().provider).toBe('openai')
+    expect(isConfigured(loadConfig())).toBe(false)
+    expect(currentProvider()).toBe('') // 키 있는 실제 회사가 없으면 비움 (테스트 모드는 직접 골라야)
+    expect(configuredProviders()).toEqual(['test'])
+  })
+  it('다른 탭에 남은 예전 형식 키도 지금 고른 회사로 옮긴다', () => {
+    saveConfig({ provider: 'gemini', apiKey: '', modelLight: 'flash', rememberKey: false })
+    sessionStorage.setItem('ost3.apiKey', 'left-over')
+    expect(loadConfig().apiKey).toBe('left-over')
+    expect(sessionStorage.getItem('ost3.apiKey')).toBeNull()
+  })
   it('예전 형식(회사 하나) 설정은 자동으로 옮긴다', () => {
     localStorage.setItem('ost3.config', JSON.stringify({ provider: 'gemini', modelLight: 'flash', modelHeavy: 'pro', temperature: null, rememberKey: false }))
     sessionStorage.setItem('ost3.apiKey', 'old-key')

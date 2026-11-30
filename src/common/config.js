@@ -132,6 +132,14 @@ export function loadSettings() {
     if (!isRealProvider(id) || !str(key)) continue
     s.providers[id] = { modelLight: '', modelHeavy: '', ...s.providers[id], apiKey: key }
   }
+  // 탭 여러 개를 열어 둔 채 업데이트되면, 다른 탭의 sessionStorage 에 예전 형식 키가 남을 수 있다 → 지금 고른 회사로 옮긴다
+  const leftover = safeGet(globalThis.sessionStorage, LEGACY_API_KEY_KEY) || safeGet(globalThis.localStorage, LEGACY_API_KEY_KEY)
+  if (leftover && isRealProvider(s.current) && !s.providers[s.current]?.apiKey) {
+    s.providers[s.current] = { modelLight: '', modelHeavy: '', ...s.providers[s.current], apiKey: leftover }
+    saveSettings(s)
+    safeSet(globalThis.localStorage, LEGACY_API_KEY_KEY, null)
+    safeSet(globalThis.sessionStorage, LEGACY_API_KEY_KEY, null)
+  }
   return s
 }
 
@@ -189,12 +197,14 @@ export function configuredProviders(settings = loadSettings()) {
 }
 
 /**
- * 지금 고른 회사. 고른 회사를 쓸 수 없게 됐으면(키를 지움 등) 쓸 수 있는 첫 회사.
+ * 지금 고른 회사. 고른 회사를 쓸 수 없게 됐으면(키를 지움 등) 키가 있는 첫 회사.
+ * 테스트 모드로는 저절로 넘어가지 않는다 (사용자가 모르게 더미 답변이 나오지 않게).
  * @param {Settings} [settings]
  */
 export function currentProvider(settings = loadSettings()) {
   const ready = configuredProviders(settings)
-  return ready.includes(settings.current) ? settings.current : ready[0] || ''
+  if (ready.includes(settings.current)) return settings.current
+  return ready.find((id) => id !== TEST_ID) || ''
 }
 
 /** 회사 하나의 키·모델 저장 (다른 회사 설정은 그대로) */
@@ -236,10 +246,14 @@ export function setRememberKey(on) {
   saveSettings(s)
 }
 
-/** 지금 고른 회사의 설정 (예전과 같은 모양) @returns {AppConfig} */
+/**
+ * 지금 고른 회사의 설정 (예전과 같은 모양) @returns {AppConfig}
+ * 고른 회사가 있으면 키를 지웠더라도 그 회사 그대로 돌려준다 → 화면이 "연결 안 됨"으로 알려 준다.
+ * (다른 회사로 몰래 바꾸지 않는다. 고른 회사가 아직 없을 때만 키가 있는 첫 회사)
+ */
 export function loadConfig() {
   const s = loadSettings()
-  return configFor(currentProvider(s) || s.current, s)
+  return configFor(s.current || currentProvider(s), s)
 }
 
 /**

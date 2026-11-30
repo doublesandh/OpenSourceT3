@@ -132,8 +132,6 @@ create or replace function public.save_user_keys(
   p_providers jsonb, p_ciphertext text, p_iv text, p_salt text, p_iterations integer, p_auth text
 ) returns void
 language plpgsql security definer set search_path = '' as $$
-declare
-  v_first text;
 begin
   if auth.uid() is null then
     raise exception 'login required';
@@ -150,18 +148,20 @@ begin
      or exists (
        select 1 from jsonb_each(p_providers) e
        where length(e.key) = 0 or length(e.key) > 64 or jsonb_typeof(e.value) <> 'object'
+          or jsonb_typeof(coalesce(e.value -> 'model_light', '""'::jsonb)) <> 'string'
+          or jsonb_typeof(coalesce(e.value -> 'model_heavy', '""'::jsonb)) <> 'string'
           or length(coalesce(e.value ->> 'model_light', '')) > 200
           or length(coalesce(e.value ->> 'model_heavy', '')) > 200
      ) then
     raise exception 'invalid arguments';
   end if;
-  -- 예전 칸(provider, model_*)에는 첫 회사를 넣어 둔다 (비어 있으면 안 되는 칸이라서)
-  select e.key into v_first from jsonb_each(p_providers) e order by e.key limit 1;
+  -- 예전 칸(provider)에는 'multi' 를 넣는다. 업데이트 전 화면이 열린 탭이 이 값을 불러오면
+  -- 모르는 회사라서 쓰지 않는다 (여러 키 묶음을 키 하나로 착각해 엉뚱한 회사로 보내지 않게)
   insert into public.user_keys as k
     (user_id, provider, model_light, model_heavy, providers, ciphertext, iv, salt, iterations, auth_hash,
      failed_attempts, locked_until, updated_at)
   values
-    (auth.uid(), v_first, coalesce(p_providers -> v_first ->> 'model_light', ''), coalesce(p_providers -> v_first ->> 'model_heavy', ''),
+    (auth.uid(), 'multi', '', '',
      p_providers, p_ciphertext, p_iv, p_salt,
      p_iterations, extensions.crypt(p_auth, extensions.gen_salt('bf', 10)), 0, null, now())
   on conflict (user_id) do update set
