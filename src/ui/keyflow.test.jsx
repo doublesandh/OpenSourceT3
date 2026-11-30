@@ -1,8 +1,11 @@
 // [곽수호] 로그인 첫 화면 + API 키 불러오기/저장 팝업 테스트
 // 로그인(Supabase)과 keyVault 는 가짜로 바꿔서 화면 흐름만 확인한다.
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, configure } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
+
+// 컴퓨터가 바쁠 때(CI, 테스트 여러 개 동시 실행) 화면이 늦게 바뀌어도 실패하지 않게 기다리는 시간을 늘린다 (기본 1초)
+configure({ asyncUtilTimeout: 4000 })
 
 const auth = vi.hoisted(() => ({ user: null }))
 const vault = vi.hoisted(() => ({
