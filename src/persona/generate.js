@@ -75,10 +75,10 @@ function finalize(p, { name, source }) {
 }
 
 /** 추론 → 검사 → (틀리면 한 번 고치기) */
-async function inferAndValidate({ prompt, name, source, signal, onProgress }) {
+async function inferAndValidate({ prompt, name, source, signal, onProgress, config }) {
   onProgress?.({ percent: 45, step: '인격 추론 중 (고성능 모델)' })
   const meta = { name, source }
-  let persona = finalize(extractJson(await apiComplete({ system: INFER_SYSTEM, prompt, tier: 'heavy', json: true, signal, meta })), meta)
+  let persona = finalize(extractJson(await apiComplete({ system: INFER_SYSTEM, prompt, tier: 'heavy', json: true, signal, meta, config })), meta)
 
   onProgress?.({ percent: 85, step: '형식 검사 중' })
   let check = validatePersona(persona)
@@ -87,7 +87,7 @@ async function inferAndValidate({ prompt, name, source, signal, onProgress }) {
     const fixPrompt =
       `아래 페르소나 JSON에 형식 오류가 있다. 오류를 고친 JSON 객체 하나만 다시 출력해라.\n\n` +
       `[오류]\n${check.errors.map((e) => `- ${e}`).join('\n')}\n\n[JSON]\n${JSON.stringify(persona)}`
-    persona = finalize(extractJson(await apiComplete({ system: INFER_SYSTEM, prompt: fixPrompt, tier: 'heavy', json: true, signal, meta })), meta)
+    persona = finalize(extractJson(await apiComplete({ system: INFER_SYSTEM, prompt: fixPrompt, tier: 'heavy', json: true, signal, meta, config })), meta)
     check = validatePersona(persona)
     if (!check.ok) throw new AppError(ErrCode.PARSE, `페르소나 형식 오류: ${check.errors.join(', ')}`)
   }
@@ -102,23 +102,24 @@ async function inferAndValidate({ prompt, name, source, signal, onProgress }) {
  * @param {string} [req.keywords] 추가 키워드·설정
  * @param {(p: {percent: number, step: string}) => void} [req.onProgress]
  * @param {AbortSignal} [req.signal]
+ * @param {object} [req.config]   쓸 회사 설정 (common/config.js 의 configFor(회사)). 생략하면 지금 고른 회사
  * @returns {Promise<{persona: object, sources: Array<{title, url}>}>}
  */
-export async function generateFromSearch({ name, source = '', keywords = '', onProgress, signal }) {
+export async function generateFromSearch({ name, source = '', keywords = '', onProgress, signal, config }) {
   const n = String(name || '').trim()
   if (!n) throw new AppError(ErrCode.INVALID_ARG, '캐릭터 이름을 입력하세요')
   onProgress?.({ percent: 10, step: '웹에서 자료 검색 중' })
   const query =
     `캐릭터: ${n}\n작품: ${source || '(모름 — 이름으로 찾아서 어떤 작품인지도 알려 줘)'}\n` +
     `추가 키워드: ${keywords || '없음'}\n\n이 캐릭터의 자료를 조사해서 정리해 줘.`
-  const research = await apiSearch({ query, system: SEARCH_SYSTEM, signal })
+  const research = await apiSearch({ query, system: SEARCH_SYSTEM, signal, config })
   if (!research.text) throw new AppError(ErrCode.API, '검색 결과가 비어 있습니다')
 
   const sourceList = research.sources.map((s, i) => `${i + 1}. ${s.title} — ${s.url}`).join('\n')
   const prompt =
     `캐릭터 이름: ${n}\n작품명: ${source || '(자료에서 확인)'}\n사용자가 추가로 준 키워드: ${keywords || '없음'}\n\n` +
     `[조사 자료]\n${research.text}\n\n[출처 목록]\n${sourceList || '(출처 정보 없음)'}\n\n위 자료로 페르소나 JSON을 만들어라.`
-  const persona = await inferAndValidate({ prompt, name: n, source, signal, onProgress })
+  const persona = await inferAndValidate({ prompt, name: n, source, signal, onProgress, config })
   return { persona, sources: research.sources }
 }
 
@@ -128,8 +129,9 @@ export async function generateFromSearch({ name, source = '', keywords = '', onP
  * @param {string} req.name
  * @param {string} [req.source]  비우면 "자체 창작"
  * @param {string} req.text      사용자가 쓴 설정 글
+ * @param {object} [req.config]  쓸 회사 설정. 생략하면 지금 고른 회사
  */
-export async function generateFromText({ name, source = '', text, onProgress, signal }) {
+export async function generateFromText({ name, source = '', text, onProgress, signal, config }) {
   const n = String(name || '').trim()
   const t = String(text || '').trim()
   if (!n) throw new AppError(ErrCode.INVALID_ARG, '캐릭터 이름을 입력하세요')
@@ -139,6 +141,6 @@ export async function generateFromText({ name, source = '', text, onProgress, si
   const prompt =
     `캐릭터 이름: ${n}\n작품명: ${src}\n\n[사용자가 쓴 설정 글 — 이 캐릭터의 공식 설정으로 취급한다]\n${t}\n\n` +
     `위 설정 글을 근거로 페르소나 JSON을 만들어라. 설정 글에 직접 나온 내용은 출처 "사용자 설정 글", 신뢰도 high로 기록한다.`
-  const persona = await inferAndValidate({ prompt, name: n, source: src, signal, onProgress })
+  const persona = await inferAndValidate({ prompt, name: n, source: src, signal, onProgress, config })
   return { persona, sources: [] }
 }
