@@ -20,17 +20,28 @@ export async function loadHistory(personaId) {
   return rec?.messages ?? []
 }
 
+/** 짧은 글자만 남기기 (회사·모델 이름 기록용) */
+const shortText = (v) => (typeof v === 'string' && v && v.length <= 200 ? v : null)
+
 /**
  * 메시지 여러 개를 기록 끝에 추가
+ * AI 답변에는 어느 회사·모델이 답했는지(provider, model)도 같이 남긴다 (회사별 일관성 비교용)
  * @param {string} personaId
- * @param {Array<{role: string, content: string, purposeId?: string}>} messages
+ * @param {Array<{role: string, content: string, purposeId?: string, provider?: string, model?: string}>} messages
  */
 export async function appendMessages(personaId, messages) {
   const rec = (await conversationsStore.get(personaId)) || { personaId, messages: [] }
   const now = Date.now()
   const added = messages
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-    .map((m, i) => ({ role: m.role, content: m.content, at: m.at ?? now + i, purposeId: m.purposeId ?? null }))
+    .map((m, i) => {
+      const msg = { role: m.role, content: m.content, at: m.at ?? now + i, purposeId: m.purposeId ?? null }
+      if (m.role === 'assistant' && shortText(m.provider)) {
+        msg.provider = m.provider
+        if (shortText(m.model)) msg.model = m.model
+      }
+      return msg
+    })
   await conversationsStore.put({ ...rec, messages: [...rec.messages, ...added] })
 }
 

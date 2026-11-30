@@ -32,6 +32,20 @@ describe('대화 기록', () => {
     await clearHistory('a')
     expect(await loadHistory('a')).toEqual([])
   })
+  it('AI 답변에는 어느 회사·모델이 답했는지 남긴다', async () => {
+    await appendMessages('a', [
+      { role: 'user', content: 'q', provider: 'openai', model: 'x' }, // 사용자 메시지에는 붙이지 않음
+      { role: 'assistant', content: 'r', provider: 'gemini', model: 'gemini-3.8-flash' },
+      { role: 'assistant', content: 'r2', provider: 'claude', model: 'm'.repeat(201) }, // 너무 긴 값은 버림
+      { role: 'assistant', content: 'r3' },
+    ])
+    const h = await loadHistory('a')
+    expect(h[0]).not.toHaveProperty('provider')
+    expect(h[1]).toMatchObject({ provider: 'gemini', model: 'gemini-3.8-flash' })
+    expect(h[2].provider).toBe('claude')
+    expect(h[2]).not.toHaveProperty('model')
+    expect(h[3]).not.toHaveProperty('provider')
+  })
   it('최근 n개 고르기', () => {
     const h = Array.from({ length: 30 }, (_, i) => ({ role: 'user', content: String(i) }))
     expect(recentMessages(h, 2).map((m) => m.content)).toEqual(['28', '29'])
