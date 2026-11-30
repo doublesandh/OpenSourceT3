@@ -1,17 +1,29 @@
 /*
- * config.js — AI 연결 설정 (회사, API 키, 모델)
+ * config.js — AI 연결 설정 (회사별 API 키, 모델)
  * [공통 파일] 수정은 PR + 팀원 3명 확인 후에만
  *
- * 저장 위치 (BYOK 원칙: 키는 사용자 브라우저에만, 계정 DB에는 절대 올리지 않음)
- *   - 회사·모델 이름 등 : localStorage
- *   - API 키            : rememberKey가 true면 localStorage, false면 sessionStorage(탭을 닫으면 지워짐)
+ * OpenAI·Gemini·Claude 키를 각각 넣어 두고, 대화·캐릭터 만들기 화면에서 그중 하나를 골라 쓴다.
+ *
+ * 저장 위치 (BYOK 원칙: 키는 사용자 브라우저에만, 계정 DB에 원문으로 올리지 않음)
+ *   - 회사별 모델 이름, 마지막에 고른 회사 등 : localStorage 'ost3.config'
+ *   - 회사별 API 키 { openai: 'sk-…', … }    : rememberKey가 true면 localStorage, false면 sessionStorage(탭을 닫으면 지워짐)
+ *
+ * 다른 모듈이 쓰는 방법
+ *   - 회사 하나의 설정이 필요하면 configFor(회사) → AppConfig (예전과 같은 모양이라 api 모듈이 그대로 받는다)
+ *   - loadConfig() 는 "지금 고른 회사"의 AppConfig 를 준다 (config 를 안 넘긴 호출이 쓰는 기본값)
+ *
+ * 예전(회사 하나만 저장하던) 형식은 처음 읽을 때 자동으로 새 형식으로 옮긴다. 키를 다시 넣을 필요가 없다.
  */
-import { getProvider } from './providers.js'
+import { getProvider, listProviders } from './providers.js'
 
 const CONFIG_KEY = 'ost3.config'
-const API_KEY_KEY = 'ost3.apiKey'
+const API_KEYS_KEY = 'ost3.apiKeys'
+const LEGACY_API_KEY_KEY = 'ost3.apiKey' // 예전 형식 (회사 하나의 키 문자열)
+const SETTINGS_VERSION = 2
+const TEST_ID = 'test'
 
 /**
+ * 회사 하나의 연결 설정. api 모듈이 받는 모양 (예전과 같음)
  * @typedef {object} AppConfig
  * @property {string} provider   'openai' | 'gemini' | 'claude' | 'test'
  * @property {string} apiKey
@@ -21,9 +33,24 @@ const API_KEY_KEY = 'ost3.apiKey'
  * @property {boolean} rememberKey
  */
 
+/**
+ * 전체 설정 (회사별)
+ * @typedef {object} Settings
+ * @property {string} current   마지막에 고른 회사 (새 대화·캐릭터 만들기의 기본값)
+ * @property {Record<string, {apiKey: string, modelLight: string, modelHeavy: string}>} providers
+ * @property {number|null} temperature
+ * @property {boolean} rememberKey  모든 회사 키에 같이 적용
+ * @property {boolean} testMode     켜면 'test'(키 없이 더미 답변)도 고를 수 있다
+ */
+
 /** @returns {AppConfig} */
 export function defaultConfig() {
   return { provider: '', apiKey: '', modelLight: '', modelHeavy: '', temperature: null, rememberKey: true }
+}
+
+/** @returns {Settings} */
+export function defaultSettings() {
+  return { current: '', providers: {}, temperature: null, rememberKey: true, testMode: false }
 }
 
 function safeGet(storage, key) {
@@ -43,41 +70,218 @@ function safeSet(storage, key, value) {
   }
 }
 
-/** @returns {AppConfig} */
-export function loadConfig() {
-  const cfg = defaultConfig()
+function parseJson(raw) {
   try {
-    const raw = safeGet(globalThis.localStorage, CONFIG_KEY)
-    if (raw) Object.assign(cfg, JSON.parse(raw))
+    return raw ? JSON.parse(raw) : null
   } catch {
-    /* 깨진 설정은 무시하고 기본값 */
+    return null // 깨진 값은 없는 것으로
   }
-  delete cfg.apiKey // 혹시 예전 형식으로 키가 들어 있어도 쓰지 않는다
-  cfg.apiKey =
-    safeGet(globalThis.localStorage, API_KEY_KEY) || safeGet(globalThis.sessionStorage, API_KEY_KEY) || ''
-  return cfg
 }
 
-/** @param {AppConfig} cfg */
+const isRealProvider = (id) => typeof id === 'string' && id !== TEST_ID && Boolean(getProvider(id))
+const str = (v) => (typeof v === 'string' ? v : '')
+
+/** 저장된 키 묶음 { 회사: 키 }. localStorage 를 먼저 본다 */
+function readKeys() {
+  const obj = parseJson(safeGet(globalThis.localStorage, API_KEYS_KEY)) || parseJson(safeGet(globalThis.sessionStorage, API_KEYS_KEY))
+  return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {}
+}
+
+/**
+ * 예전 형식 { provider, modelLight, modelHeavy, … } + 'ost3.apiKey' → 새 형식.
+ * 옮긴 뒤 바로 저장하고 예전 키 항목은 지운다.
+ */
+function migrateLegacy(old) {
+  const s = defaultSettings()
+  if (typeof old.temperature === 'number') s.temperature = old.temperature
+  if (typeof old.rememberKey === 'boolean') s.rememberKey = old.rememberKey
+  const legacyKey = safeGet(globalThis.localStorage, LEGACY_API_KEY_KEY) || safeGet(globalThis.sessionStorage, LEGACY_API_KEY_KEY) || ''
+  if (old.provider === TEST_ID) {
+    s.testMode = true
+    s.current = TEST_ID
+  } else if (isRealProvider(old.provider)) {
+    s.current = old.provider
+    s.providers[old.provider] = { apiKey: legacyKey, modelLight: str(old.modelLight), modelHeavy: str(old.modelHeavy) }
+  }
+  saveSettings(s)
+  safeSet(globalThis.localStorage, LEGACY_API_KEY_KEY, null)
+  safeSet(globalThis.sessionStorage, LEGACY_API_KEY_KEY, null)
+  return s
+}
+
+/**
+ * 전체 설정 읽기
+ * @returns {Settings}
+ */
+export function loadSettings() {
+  const raw = parseJson(safeGet(globalThis.localStorage, CONFIG_KEY))
+  if (raw && typeof raw === 'object' && raw.version !== SETTINGS_VERSION && ('provider' in raw || 'modelLight' in raw)) {
+    return migrateLegacy(raw)
+  }
+  const s = defaultSettings()
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.current === 'string') s.current = raw.current
+    if (typeof raw.temperature === 'number') s.temperature = raw.temperature
+    if (typeof raw.rememberKey === 'boolean') s.rememberKey = raw.rememberKey
+    if (typeof raw.testMode === 'boolean') s.testMode = raw.testMode
+    for (const [id, p] of Object.entries(raw.providers || {})) {
+      if (isRealProvider(id) && p && typeof p === 'object') s.providers[id] = { apiKey: '', modelLight: str(p.modelLight), modelHeavy: str(p.modelHeavy) }
+    }
+  }
+  for (const [id, key] of Object.entries(readKeys())) {
+    if (!isRealProvider(id) || !str(key)) continue
+    s.providers[id] = { modelLight: '', modelHeavy: '', ...s.providers[id], apiKey: key }
+  }
+  return s
+}
+
+/**
+ * 전체 설정 저장. 키는 설정 JSON에 넣지 않고 따로 한 곳(rememberKey)에만 둔다.
+ * @param {Settings} settings
+ */
+export function saveSettings(settings) {
+  const s = { ...defaultSettings(), ...settings }
+  const models = {}
+  const keys = {}
+  for (const [id, p] of Object.entries(s.providers || {})) {
+    if (!isRealProvider(id) || !p) continue
+    models[id] = { modelLight: str(p.modelLight), modelHeavy: str(p.modelHeavy) }
+    if (str(p.apiKey)) keys[id] = p.apiKey
+  }
+  const stored = { version: SETTINGS_VERSION, current: str(s.current), providers: models, temperature: s.temperature ?? null, rememberKey: s.rememberKey !== false, testMode: Boolean(s.testMode) }
+  safeSet(globalThis.localStorage, CONFIG_KEY, JSON.stringify(stored))
+  // 키는 한 곳에만 둔다 (기억하기를 끄면 localStorage 에서 지운다)
+  safeSet(globalThis.localStorage, API_KEYS_KEY, null)
+  safeSet(globalThis.sessionStorage, API_KEYS_KEY, null)
+  if (Object.keys(keys).length) {
+    safeSet(stored.rememberKey ? globalThis.localStorage : globalThis.sessionStorage, API_KEYS_KEY, JSON.stringify(keys))
+  }
+}
+
+/**
+ * 회사 하나의 AppConfig (api 모듈에 그대로 넘긴다)
+ * @param {string} providerId
+ * @param {Settings} [settings]
+ * @returns {AppConfig}
+ */
+export function configFor(providerId, settings = loadSettings()) {
+  const p = settings.providers?.[providerId] || {}
+  return {
+    ...defaultConfig(),
+    provider: providerId || '',
+    apiKey: providerId === TEST_ID ? '' : str(p.apiKey),
+    modelLight: str(p.modelLight),
+    modelHeavy: str(p.modelHeavy),
+    temperature: settings.temperature ?? null,
+    rememberKey: settings.rememberKey !== false,
+  }
+}
+
+/**
+ * 지금 바로 쓸 수 있는 회사 id 목록 (providers.json 순서, 테스트 모드는 맨 뒤)
+ * @param {Settings} [settings]
+ * @returns {string[]}
+ */
+export function configuredProviders(settings = loadSettings()) {
+  return listProviders()
+    .map((p) => p.id)
+    .filter((id) => (id === TEST_ID ? settings.testMode : isConfigured(configFor(id, settings))))
+}
+
+/**
+ * 지금 고른 회사. 고른 회사를 쓸 수 없게 됐으면(키를 지움 등) 쓸 수 있는 첫 회사.
+ * @param {Settings} [settings]
+ */
+export function currentProvider(settings = loadSettings()) {
+  const ready = configuredProviders(settings)
+  return ready.includes(settings.current) ? settings.current : ready[0] || ''
+}
+
+/** 회사 하나의 키·모델 저장 (다른 회사 설정은 그대로) */
+export function saveProviderConfig(providerId, { apiKey = '', modelLight = '', modelHeavy = '' } = {}) {
+  if (!isRealProvider(providerId)) return
+  const s = loadSettings()
+  s.providers[providerId] = { apiKey: str(apiKey).trim(), modelLight: str(modelLight).trim(), modelHeavy: str(modelHeavy).trim() }
+  saveSettings(s)
+}
+
+/** 회사 하나의 키·모델 지우기 */
+export function removeProviderConfig(providerId) {
+  const s = loadSettings()
+  delete s.providers[providerId]
+  if (s.current === providerId) s.current = ''
+  saveSettings(s)
+}
+
+/** 마지막에 고른 회사 기억 */
+export function setCurrentProvider(providerId) {
+  if (providerId !== TEST_ID && !isRealProvider(providerId)) return
+  const s = loadSettings()
+  s.current = providerId
+  saveSettings(s)
+}
+
+/** 테스트 모드(키 없이 더미 답변) 켜고 끄기 */
+export function setTestMode(on) {
+  const s = loadSettings()
+  s.testMode = Boolean(on)
+  if (!s.testMode && s.current === TEST_ID) s.current = ''
+  saveSettings(s)
+}
+
+/** 모든 회사 키를 이 브라우저에 기억할지 (끄면 탭을 닫을 때 지워짐) */
+export function setRememberKey(on) {
+  const s = loadSettings()
+  s.rememberKey = Boolean(on)
+  saveSettings(s)
+}
+
+/** 지금 고른 회사의 설정 (예전과 같은 모양) @returns {AppConfig} */
+export function loadConfig() {
+  const s = loadSettings()
+  return configFor(currentProvider(s) || s.current, s)
+}
+
+/**
+ * 예전 방식 저장: 회사 하나의 설정을 저장하고 그 회사를 "지금 고른 회사"로 한다.
+ * @param {AppConfig} cfg
+ */
 export function saveConfig(cfg) {
-  const { apiKey, ...rest } = { ...defaultConfig(), ...cfg }
-  safeSet(globalThis.localStorage, CONFIG_KEY, JSON.stringify(rest))
-  // 키는 한 곳에만 둔다
-  safeSet(globalThis.localStorage, API_KEY_KEY, null)
-  safeSet(globalThis.sessionStorage, API_KEY_KEY, null)
-  if (apiKey) safeSet(rest.rememberKey ? globalThis.localStorage : globalThis.sessionStorage, API_KEY_KEY, apiKey)
+  const c = { ...defaultConfig(), ...cfg }
+  const s = loadSettings()
+  if (typeof c.rememberKey === 'boolean') s.rememberKey = c.rememberKey
+  if (c.temperature === null || typeof c.temperature === 'number') s.temperature = c.temperature
+  if (c.provider === TEST_ID) {
+    s.testMode = true
+    s.current = TEST_ID
+  } else if (isRealProvider(c.provider)) {
+    s.providers[c.provider] = { apiKey: str(c.apiKey).trim(), modelLight: str(c.modelLight).trim(), modelHeavy: str(c.modelHeavy).trim() }
+    s.current = c.provider
+  }
+  saveSettings(s)
 }
 
-/** 이 브라우저에서 API 키만 지우기 */
-export function clearApiKey() {
-  safeSet(globalThis.localStorage, API_KEY_KEY, null)
-  safeSet(globalThis.sessionStorage, API_KEY_KEY, null)
+/**
+ * 이 브라우저에서 API 키 지우기 (모델 이름은 남김)
+ * @param {string} [providerId] 생략하면 모든 회사 키
+ */
+export function clearApiKey(providerId) {
+  const s = loadSettings()
+  for (const [id, p] of Object.entries(s.providers)) {
+    if (!providerId || id === providerId) p.apiKey = ''
+  }
+  saveSettings(s)
+  if (!providerId) {
+    // 예전 형식 키가 남아 있을 수도 있으니 같이 지운다
+    safeSet(globalThis.localStorage, LEGACY_API_KEY_KEY, null)
+    safeSet(globalThis.sessionStorage, LEGACY_API_KEY_KEY, null)
+  }
 }
 
-/** 대화를 시작할 수 있을 만큼 설정이 끝났는지 */
+/** 이 회사 설정으로 대화를 시작할 수 있는지 */
 export function isConfigured(cfg) {
   if (!cfg?.provider || !getProvider(cfg.provider)) return false
-  if (cfg.provider === 'test') return true
+  if (cfg.provider === TEST_ID) return true
   return Boolean(cfg.apiKey && (cfg.modelLight || cfg.modelHeavy))
 }
 

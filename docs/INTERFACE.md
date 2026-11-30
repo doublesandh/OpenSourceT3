@@ -38,9 +38,14 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | 파일 | 함수 | 설명 |
 |---|---|---|
 | `errors.js` | `ErrCode`, `AppError(code, message, cause)`, `errorMessage(err)`, `isAbortError(err)` | 오류 |
-| `config.js` | `loadConfig()` → `AppConfig` | 저장된 AI 연결 설정 |
-| | `saveConfig(cfg)` | 키는 `rememberKey` 에 따라 localStorage / sessionStorage |
-| | `clearApiKey()`, `isConfigured(cfg)`, `modelForTier(cfg, 'light'\|'heavy')` | |
+| `config.js` | `loadConfig()` → `AppConfig` | **지금 고른 회사**의 설정 (`config` 를 안 넘긴 api 호출이 쓰는 기본값) |
+| | `configFor(providerId)` → `AppConfig` | 회사 하나의 설정. 대화·만들기에서 고른 회사를 api 에 `config` 로 넘길 때 |
+| | `configuredProviders()` → `string[]`, `currentProvider()` → `string` | 키를 넣어 바로 쓸 수 있는 회사 목록 / 지금 고른 회사 |
+| | `loadSettings()` → `Settings`, `saveSettings(settings)` | 회사별 전체 설정 |
+| | `saveProviderConfig(id, { apiKey, modelLight, modelHeavy })`, `removeProviderConfig(id)` | 회사 하나만 저장·삭제 (다른 회사는 그대로) |
+| | `setCurrentProvider(id)`, `setTestMode(on)`, `setRememberKey(on)` | |
+| | `saveConfig(cfg)` | 예전 방식: 회사 하나 저장 + 그 회사를 "지금 고른 회사"로 |
+| | `clearApiKey(providerId?)`, `isConfigured(cfg)`, `modelForTier(cfg, 'light'\|'heavy')` | `clearApiKey()` 는 모든 회사 키 |
 | `providers.js` | `listProviders()`, `getProvider(id)`, `TEST_PROVIDER` | AI 회사 목록 (+ 테스트 모드) |
 | `purposes.js` | `listPurposes()`, `purposesByCategory()`, `getPurpose(id, customText?)`, `makeCustomPurpose(text)` | 사용 목적 |
 | | `CATEGORIES`, `CUSTOM_PURPOSE_ID`, `CRISIS_NOTICE` | |
@@ -48,8 +53,11 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | `ids.js` | `newId(prefix)`, `isValidId(id)` | ID 규칙: 영문 소문자·숫자·`_` |
 
 ```js
-/** AppConfig */
+/** AppConfig — 회사 하나의 연결 설정 (api 모듈이 받는 모양) */
 { provider: 'openai'|'gemini'|'claude'|'test', apiKey, modelLight, modelHeavy, temperature: number|null, rememberKey: boolean }
+
+/** Settings — 회사별 전체 설정. 키는 rememberKey 에 따라 localStorage / sessionStorage 'ost3.apiKeys' 에 따로 저장 */
+{ current: 마지막에 고른 회사, providers: { openai: { apiKey, modelLight, modelHeavy }, ... }, temperature, rememberKey, testMode }
 
 /** Purpose (purposes.json) */
 { id, name, category: '학습'|'실무'|'상담'|'대화'|'기타', tier: 'light'|'heavy', use_expertise, crisis_notice, description, instruction }
@@ -89,7 +97,8 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 
 ```js
 /** Message */
-{ role: 'user'|'assistant', content, at: 밀리초, purposeId: string|null }
+{ role: 'user'|'assistant', content, at: 밀리초, purposeId: string|null, provider?: 회사 id, model?: 모델 이름 }
+// provider·model 은 AI 답변(assistant)에만 붙는다. 어느 회사·모델이 답했는지 (회사별 일관성 비교용)
 ```
 
 ## 6. storage/ — 오승민
@@ -110,15 +119,17 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | 함수 | 반환 | 설명 |
 |---|---|---|
 | `MIN_PASSWORD_LENGTH` | `8` | API 키 비밀번호 최소 길이 |
-| `getAccountKeyInfo()` | `Promise<null \| { provider, modelLight, modelHeavy, updatedAt, lockedSeconds }>` | 계정에 저장돼 있는지 (키는 주지 않음) |
-| `saveKeyToAccount({ provider, apiKey, modelLight, modelHeavy }, password)` | `Promise<void>` | 브라우저에서 잠근 뒤 저장 (덮어쓰기). 비밀번호가 짧으면 `INVALID_ARG` |
-| `unlockKeyFromAccount(password)` | `Promise<{ provider, apiKey, modelLight, modelHeavy }>` | 틀리면 `WRONG_PASSWORD`, 잠기면 `LOCKED`, 없으면 `NOT_FOUND` |
+| `getAccountKeyInfo()` | `Promise<null \| { providers: { 회사: { modelLight, modelHeavy } }, provider, modelLight, modelHeavy, updatedAt, lockedSeconds }>` | 계정에 저장돼 있는지, 어느 회사 키인지 (키는 주지 않음) |
+| `saveKeysToAccount({ 회사: { apiKey, modelLight, modelHeavy } }, password)` | `Promise<void>` | 여러 회사 키를 한 번에 잠가 저장 (덮어쓰기). 비밀번호가 짧으면 `INVALID_ARG` |
+| `saveKeyToAccount({ provider, apiKey, modelLight, modelHeavy }, password)` | `Promise<void>` | 예전 방식: 회사 하나만 저장 |
+| `unlockKeyFromAccount(password)` | `Promise<{ providers: { 회사: { apiKey, modelLight, modelHeavy } }, provider, apiKey, modelLight, modelHeavy }>` | `provider`·`apiKey` 등은 첫 회사 (예전 모양 호환). 틀리면 `WRONG_PASSWORD`, 잠기면 `LOCKED`, 없으면 `NOT_FOUND` |
 | `changeKeyPassword(oldPassword, newPassword)` | `Promise<void>` | 예전 비밀번호로 풀고 새 비밀번호로 다시 잠금 |
 | `deleteKeyFromAccount()` | `Promise<void>` | 비밀번호를 잊었을 때 / 계정 데이터 삭제 때 |
 
-동작: 비밀번호 + salt → PBKDF2-SHA256(60만 번) → 앞 32바이트로 API 키를 AES-GCM 암호화, 뒤 32바이트는 확인용 값으로만 서버에 보냄
+동작: 비밀번호 + salt → PBKDF2-SHA256(60만 번) → 앞 32바이트로 회사별 키 묶음을 한 번에 AES-GCM 암호화, 뒤 32바이트는 확인용 값으로만 서버에 보냄
 (서버는 bcrypt로 한 번 더 감싸 저장). 틀린 횟수는 DB 함수 `unlock_user_key` 가 세고 5번이면 30초 잠근다.
-`user_keys` 표는 직접 읽을 수 없고 `save_user_key` / `get_user_key_info` / `unlock_user_key` / `delete_user_key` 함수로만 다룬다.
+`user_keys` 표는 직접 읽을 수 없고 `save_user_keys` (예전 `save_user_key`) / `get_user_key_info` / `unlock_user_key` / `delete_user_key` 함수로만 다룬다.
+회사·모델 이름은 비밀이 아니라 `providers` 칸에 그대로 두고(잠금 해제 전 화면에 보여 줌), 키만 잠근다. 예전에 회사 하나로 저장한 값도 그대로 풀린다.
 
 ## 7. persona/ — 손석현
 
@@ -128,8 +139,8 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | `getPersona(id)` | `Promise<Record \| null>` | |
 | `savePersona(persona, { id?, origin?, sources? })` | `Promise<Record>` | 형식이 틀리면 `INVALID_ARG` 던지고 저장 안 함. `id` 가 있으면 덮어쓰기 |
 | `deletePersona(id)` | `Promise<void>` | 대화 기록도 같이 삭제 |
-| `createPersonaFromSearch({ name, source?, keywords?, onProgress?, signal? })` | `Promise<Record>` | 검색으로 만들기 |
-| `createPersonaFromText({ name, source?, text, onProgress?, signal? })` | `Promise<Record>` | 설정 글로 만들기 |
+| `createPersonaFromSearch({ name, source?, keywords?, onProgress?, signal?, config? })` | `Promise<Record>` | 검색으로 만들기. `config` 는 쓸 회사 설정 (`configFor(id)`), 생략하면 지금 고른 회사 |
+| `createPersonaFromText({ name, source?, text, onProgress?, signal?, config? })` | `Promise<Record>` | 설정 글로 만들기 |
 | `importPersonaJson(text)` / `exportPersonaJson(record)` | `Record` / `string` | 파일 가져오기·내보내기 |
 | `ensureSamples()` | `Promise<void>` | 처음 한 번 샘플(윤서) 넣기 |
 | `validatePersona(p)` | `{ ok, errors[], warnings[] }` | |

@@ -82,11 +82,17 @@ create table if not exists public.user_keys (
   updated_at      timestamptz not null default now()
 );
 
+-- 여러 회사 키를 한꺼번에 저장 (회사별 키 기능). 회사·모델 이름만 넣고 키는 넣지 않는다 (비밀 아님):
+--   { "openai": { "model_light": "…", "model_heavy": "…" }, "gemini": { … } }
+-- 이 칸이 생기기 전에 저장한 행은 '{}' 로 남고, 앱이 provider·model_* 칸으로 대신 읽는다.
+alter table public.user_keys add column if not exists providers jsonb not null default '{}'::jsonb;
+
 alter table public.user_keys enable row level security;
 -- 정책(policy)을 하나도 만들지 않아서 함수 밖에서는 아무도 읽고 쓸 수 없다 (이중 잠금)
 revoke all on public.user_keys from anon, authenticated;
 
--- 저장 / 덮어쓰기. 덮어쓰면 틀린 횟수도 초기화한다.
+-- 저장 / 덮어쓰기 (예전 방식: 회사 하나). 덮어쓰면 틀린 횟수도 초기화한다.
+-- 지금 앱은 아래 save_user_keys 를 쓴다. 이 함수는 예전 앱과의 호환을 위해 남겨 둔다.
 create or replace function public.save_user_key(
   p_provider text, p_model_light text, p_model_heavy text,
   p_ciphertext text, p_iv text, p_salt text, p_iterations integer, p_auth text
@@ -105,15 +111,64 @@ begin
     raise exception 'invalid arguments';
   end if;
   insert into public.user_keys as k
-    (user_id, provider, model_light, model_heavy, ciphertext, iv, salt, iterations, auth_hash,
+    (user_id, provider, model_light, model_heavy, providers, ciphertext, iv, salt, iterations, auth_hash,
      failed_attempts, locked_until, updated_at)
   values
-    (auth.uid(), p_provider, coalesce(p_model_light, ''), coalesce(p_model_heavy, ''), p_ciphertext, p_iv, p_salt,
+    (auth.uid(), p_provider, coalesce(p_model_light, ''), coalesce(p_model_heavy, ''),
+     jsonb_build_object(p_provider, jsonb_build_object('model_light', coalesce(p_model_light, ''), 'model_heavy', coalesce(p_model_heavy, ''))),
+     p_ciphertext, p_iv, p_salt,
      p_iterations, extensions.crypt(p_auth, extensions.gen_salt('bf', 10)), 0, null, now())
   on conflict (user_id) do update set
     provider = excluded.provider, model_light = excluded.model_light, model_heavy = excluded.model_heavy,
-    ciphertext = excluded.ciphertext, iv = excluded.iv, salt = excluded.salt, iterations = excluded.iterations,
+    providers = excluded.providers, ciphertext = excluded.ciphertext, iv = excluded.iv, salt = excluded.salt, iterations = excluded.iterations,
     auth_hash = excluded.auth_hash, failed_attempts = 0, locked_until = null, updated_at = now();
+end;
+$$;
+
+-- 저장 / 덮어쓰기 (여러 회사 키를 한꺼번에). 덮어쓰면 틀린 횟수도 초기화한다.
+--   p_providers : { 회사: { model_light, model_heavy } } — 저장하는 회사 목록 (키는 없음)
+--   p_ciphertext: 브라우저가 회사별 키 묶음을 한 번에 잠근 값
+create or replace function public.save_user_keys(
+  p_providers jsonb, p_ciphertext text, p_iv text, p_salt text, p_iterations integer, p_auth text
+) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_first text;
+begin
+  if auth.uid() is null then
+    raise exception 'login required';
+  end if;
+  if coalesce(p_ciphertext, '') = '' or coalesce(p_iv, '') = '' or coalesce(p_salt, '') = ''
+     or coalesce(p_auth, '') = ''
+     or p_iterations is null or p_iterations < 600000 or p_iterations > 5000000
+     or length(p_ciphertext) > 8192 or length(p_iv) > 64 or length(p_salt) > 64 or length(p_auth) > 256
+     or p_providers is null or jsonb_typeof(p_providers) <> 'object' or length(p_providers::text) > 4000 then
+    raise exception 'invalid arguments';
+  end if;
+  -- 회사 수 1~10개, 회사 이름 64자, 모델 이름 200자 이하
+  if (select count(*) from jsonb_each(p_providers)) not between 1 and 10
+     or exists (
+       select 1 from jsonb_each(p_providers) e
+       where length(e.key) = 0 or length(e.key) > 64 or jsonb_typeof(e.value) <> 'object'
+          or length(coalesce(e.value ->> 'model_light', '')) > 200
+          or length(coalesce(e.value ->> 'model_heavy', '')) > 200
+     ) then
+    raise exception 'invalid arguments';
+  end if;
+  -- 예전 칸(provider, model_*)에는 첫 회사를 넣어 둔다 (비어 있으면 안 되는 칸이라서)
+  select e.key into v_first from jsonb_each(p_providers) e order by e.key limit 1;
+  insert into public.user_keys as k
+    (user_id, provider, model_light, model_heavy, providers, ciphertext, iv, salt, iterations, auth_hash,
+     failed_attempts, locked_until, updated_at)
+  values
+    (auth.uid(), v_first, coalesce(p_providers -> v_first ->> 'model_light', ''), coalesce(p_providers -> v_first ->> 'model_heavy', ''),
+     p_providers, p_ciphertext, p_iv, p_salt,
+     p_iterations, extensions.crypt(p_auth, extensions.gen_salt('bf', 10)), 0, null, now())
+  on conflict (user_id) do update set
+    provider = excluded.provider, model_light = excluded.model_light, model_heavy = excluded.model_heavy,
+    providers = excluded.providers, ciphertext = excluded.ciphertext, iv = excluded.iv, salt = excluded.salt,
+    iterations = excluded.iterations, auth_hash = excluded.auth_hash, failed_attempts = 0, locked_until = null,
+    updated_at = now();
 end;
 $$;
 
@@ -122,7 +177,7 @@ create or replace function public.get_user_key_info()
 returns jsonb
 language sql stable security definer set search_path = '' as $$
   select jsonb_build_object(
-    'provider', provider, 'model_light', model_light, 'model_heavy', model_heavy,
+    'provider', provider, 'model_light', model_light, 'model_heavy', model_heavy, 'providers', providers,
     'salt', salt, 'iterations', iterations, 'updated_at', updated_at,
     'locked_seconds', greatest(0, ceil(extract(epoch from (locked_until - now()))))::int
   )
@@ -131,7 +186,7 @@ $$;
 
 -- 비밀번호 확인 후 잠긴 값 돌려주기.
 -- 오류를 raise 하면 틀린 횟수 기록까지 취소되므로, 결과를 jsonb 로 돌려준다:
---   { ok: true, ciphertext, iv, provider, model_light, model_heavy }
+--   { ok: true, ciphertext, iv, provider, model_light, model_heavy, providers }
 --     (회사·모델 이름도 같이 줘서, 그사이 다른 기기에서 다시 저장해도 키와 이름이 섞이지 않게)
 --   { ok: false, reason: 'wrong', remaining: 남은 기회 }
 --   { ok: false, reason: 'locked', retry_after: 남은 초 }
@@ -158,7 +213,7 @@ begin
   if k.auth_hash = extensions.crypt(coalesce(p_auth, ''), k.auth_hash) then
     update public.user_keys set failed_attempts = 0, locked_until = null where user_id = auth.uid();
     return jsonb_build_object('ok', true, 'ciphertext', k.ciphertext, 'iv', k.iv,
-      'provider', k.provider, 'model_light', k.model_light, 'model_heavy', k.model_heavy);
+      'provider', k.provider, 'model_light', k.model_light, 'model_heavy', k.model_heavy, 'providers', k.providers);
   end if;
   if k.failed_attempts + 1 >= max_attempts then
     update public.user_keys set failed_attempts = 0, locked_until = now() + make_interval(secs => lock_seconds)
@@ -179,10 +234,12 @@ $$;
 
 -- 로그인한 사람만 함수를 부를 수 있다
 revoke all on function public.save_user_key(text, text, text, text, text, text, integer, text) from public, anon;
+revoke all on function public.save_user_keys(jsonb, text, text, text, integer, text) from public, anon;
 revoke all on function public.get_user_key_info() from public, anon;
 revoke all on function public.unlock_user_key(text) from public, anon;
 revoke all on function public.delete_user_key() from public, anon;
 grant execute on function public.save_user_key(text, text, text, text, text, text, integer, text) to authenticated;
+grant execute on function public.save_user_keys(jsonb, text, text, text, integer, text) to authenticated;
 grant execute on function public.get_user_key_info() to authenticated;
 grant execute on function public.unlock_user_key(text) to authenticated;
 grant execute on function public.delete_user_key() to authenticated;

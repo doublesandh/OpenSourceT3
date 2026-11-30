@@ -2,7 +2,22 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { listPurposes, purposesByCategory, getPurpose, makeCustomPurpose, CATEGORIES } from './purposes.js'
 import { listProviders, getProvider } from './providers.js'
-import { loadConfig, saveConfig, clearApiKey, isConfigured, modelForTier } from './config.js'
+import {
+  loadConfig,
+  saveConfig,
+  clearApiKey,
+  isConfigured,
+  modelForTier,
+  loadSettings,
+  configFor,
+  configuredProviders,
+  currentProvider,
+  saveProviderConfig,
+  removeProviderConfig,
+  setCurrentProvider,
+  setTestMode,
+  setRememberKey,
+} from './config.js'
 import { AppError, ErrCode, errorMessage } from './errors.js'
 import { newId, isValidId } from './ids.js'
 
@@ -37,14 +52,75 @@ describe('설정 저장', () => {
   })
   it('키 기억하기를 켜면 localStorage, 끄면 sessionStorage에만', () => {
     saveConfig({ provider: 'openai', apiKey: 'sk-1', modelLight: 'a', rememberKey: true })
-    expect(localStorage.getItem('ost3.apiKey')).toBe('sk-1')
+    expect(JSON.parse(localStorage.getItem('ost3.apiKeys'))).toEqual({ openai: 'sk-1' })
     expect(localStorage.getItem('ost3.config')).not.toContain('sk-1') // 설정 JSON에는 키가 없다
     saveConfig({ provider: 'openai', apiKey: 'sk-2', modelLight: 'a', rememberKey: false })
-    expect(localStorage.getItem('ost3.apiKey')).toBeNull()
-    expect(sessionStorage.getItem('ost3.apiKey')).toBe('sk-2')
+    expect(localStorage.getItem('ost3.apiKeys')).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem('ost3.apiKeys'))).toEqual({ openai: 'sk-2' })
     expect(loadConfig().apiKey).toBe('sk-2')
     clearApiKey()
     expect(loadConfig().apiKey).toBe('')
+    expect(loadConfig().modelLight).toBe('a') // 모델 이름은 남는다
+  })
+  it('회사마다 키·모델을 따로 저장하고 골라 쓴다', () => {
+    saveProviderConfig('openai', { apiKey: 'sk-o', modelLight: 'mini', modelHeavy: 'big' })
+    saveProviderConfig('gemini', { apiKey: 'g-k', modelLight: 'flash' })
+    saveProviderConfig('claude', { apiKey: 'c-k' }) // 모델이 없으면 아직 쓸 수 없음
+    expect(configuredProviders()).toEqual(['openai', 'gemini'])
+    expect(configFor('gemini')).toMatchObject({ provider: 'gemini', apiKey: 'g-k', modelLight: 'flash', modelHeavy: '' })
+    expect(currentProvider()).toBe('openai') // 아직 고르지 않았으면 쓸 수 있는 첫 회사
+    setCurrentProvider('gemini')
+    expect(loadConfig()).toMatchObject({ provider: 'gemini', apiKey: 'g-k' })
+    // 다른 회사를 저장해도 기존 회사 설정은 그대로
+    saveConfig({ provider: 'claude', apiKey: 'c-k', modelLight: 'haiku' })
+    expect(loadConfig().provider).toBe('claude')
+    expect(configFor('openai').apiKey).toBe('sk-o')
+    expect(JSON.parse(localStorage.getItem('ost3.apiKeys'))).toEqual({ openai: 'sk-o', gemini: 'g-k', claude: 'c-k' })
+  })
+  it('고른 회사를 지우면 쓸 수 있는 다른 회사로', () => {
+    saveProviderConfig('openai', { apiKey: 'sk-o', modelLight: 'mini' })
+    saveProviderConfig('gemini', { apiKey: 'g-k', modelLight: 'flash' })
+    setCurrentProvider('gemini')
+    removeProviderConfig('gemini')
+    expect(configuredProviders()).toEqual(['openai'])
+    expect(loadConfig().provider).toBe('openai')
+    clearApiKey('openai')
+    expect(configuredProviders()).toEqual([])
+    expect(configFor('openai').modelLight).toBe('mini')
+  })
+  it('테스트 모드와 키 기억하기는 모든 회사에 같이 적용', () => {
+    saveProviderConfig('openai', { apiKey: 'sk-o', modelLight: 'mini' })
+    setTestMode(true)
+    expect(configuredProviders()).toEqual(['openai', 'test'])
+    setCurrentProvider('test')
+    expect(loadConfig().provider).toBe('test')
+    setTestMode(false)
+    expect(loadConfig().provider).toBe('openai')
+    setRememberKey(false)
+    expect(localStorage.getItem('ost3.apiKeys')).toBeNull()
+    expect(configFor('openai').apiKey).toBe('sk-o')
+    expect(loadSettings().rememberKey).toBe(false)
+  })
+  it('예전 형식(회사 하나) 설정은 자동으로 옮긴다', () => {
+    localStorage.setItem('ost3.config', JSON.stringify({ provider: 'gemini', modelLight: 'flash', modelHeavy: 'pro', temperature: null, rememberKey: false }))
+    sessionStorage.setItem('ost3.apiKey', 'old-key')
+    expect(loadConfig()).toMatchObject({ provider: 'gemini', apiKey: 'old-key', modelLight: 'flash', modelHeavy: 'pro', rememberKey: false })
+    expect(sessionStorage.getItem('ost3.apiKey')).toBeNull() // 예전 칸은 비운다
+    expect(JSON.parse(sessionStorage.getItem('ost3.apiKeys'))).toEqual({ gemini: 'old-key' })
+    expect(JSON.parse(localStorage.getItem('ost3.config')).version).toBe(2)
+  })
+  it('예전 형식의 테스트 모드도 옮긴다', () => {
+    localStorage.setItem('ost3.config', JSON.stringify({ provider: 'test', modelLight: '', modelHeavy: '', rememberKey: true }))
+    expect(loadConfig().provider).toBe('test')
+    expect(loadSettings().testMode).toBe(true)
+  })
+  it('깨진 값이나 모르는 회사는 무시', () => {
+    localStorage.setItem('ost3.config', '{broken')
+    localStorage.setItem('ost3.apiKeys', JSON.stringify({ evil: 'x', openai: 123 }))
+    expect(configuredProviders()).toEqual([])
+    expect(loadConfig().provider).toBe('')
+    saveProviderConfig('evil', { apiKey: 'x', modelLight: 'm' })
+    expect(Object.keys(loadSettings().providers)).toEqual([])
   })
   it('설정 완료 판단과 모델 라우팅', () => {
     expect(isConfigured({ provider: 'test' })).toBe(true)
