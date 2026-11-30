@@ -3,7 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { App } from './App.jsx'
-import { saveConfig } from '../common/config.js'
+import { saveConfig, saveProviderConfig, setTestMode, loadSettings } from '../common/config.js'
+import { loadHistory } from '../memory/memory.js'
 import { clearLocalData } from '../storage/storage.js'
 
 function renderAt(path) {
@@ -17,6 +18,7 @@ function renderAt(path) {
 beforeEach(async () => {
   cleanup()
   localStorage.clear()
+  sessionStorage.clear()
   await clearLocalData()
 })
 afterEach(() => {
@@ -56,6 +58,7 @@ describe('화면', () => {
     const ids = ['lyria-realtime-exp', 'gemini-2.5-computer-use-preview-10-2025', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: ids.map((id) => ({ id: `models/${id}` })) }), { status: 200 })))
     renderAt('/setup')
+    fireEvent.click(await screen.findByText('변경')) // 키가 있는 Gemini 카드 펼치기
     fireEvent.click(await screen.findByText('모델 목록 불러오기'))
     await screen.findByText(/대화용 모델 2개/)
     expect(screen.getByLabelText('일상 대화용 (저비용)').value).toBe('gemini-3.8-flash')
@@ -66,6 +69,7 @@ describe('화면', () => {
     saveConfig({ provider: 'claude', apiKey: 'k', modelLight: 'claude-haiku-4-5', modelHeavy: '' })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'claude-haiku-4-5-20251001' }, { id: 'claude-sonnet-4-5-20250929' }] }), { status: 200 })))
     renderAt('/setup')
+    fireEvent.click(await screen.findByText('변경'))
     fireEvent.click(await screen.findByText('모델 목록 불러오기'))
     await screen.findByText(/대화용 모델 2개/)
     expect(screen.getByLabelText('일상 대화용 (저비용)').value).toBe('claude-haiku-4-5')
@@ -77,5 +81,88 @@ describe('화면', () => {
     await screen.findByText('AI 연결')
     expect(screen.queryByRole('switch')).toBeNull()
     expect(screen.queryByText('어두운 화면')).toBeNull()
+  })
+})
+
+describe('회사별 키', () => {
+  const geminiReply = () =>
+    new Response('data: {"choices":[{"delta":{"content":"제미나이 답"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+
+  it('처음 설정: 회사 카드 3개, 하나라도 저장해야 시작할 수 있다', async () => {
+    renderAt('/setup')
+    expect(await screen.findByText('키를 하나 이상 넣으면 시작할 수 있어요')).toBeTruthy()
+    expect(screen.getAllByText('키를 넣지 않았어요')).toHaveLength(3)
+    expect(screen.getByText('OpenAI (ChatGPT) 저장')).toBeTruthy() // 처음엔 첫 카드가 펼쳐져 있음
+    fireEvent.click(screen.getByText('Google Gemini'))
+    fireEvent.change(screen.getByLabelText('API 키'), { target: { value: 'g-key' } })
+    fireEvent.change(screen.getByLabelText('일상 대화용 (저비용)'), { target: { value: 'gemini-3.8-flash' } })
+    fireEvent.click(screen.getByText('Google Gemini 저장'))
+    expect(await screen.findByText('시작하기')).toBeTruthy()
+    expect(loadSettings()).toMatchObject({ current: 'gemini', providers: { gemini: { apiKey: 'g-key', modelLight: 'gemini-3.8-flash' } } })
+  })
+
+  it('테스트 모드를 켜 둔 뒤 실제 키를 넣으면 그 회사가 기본이 된다 (더미 답변이 계속 나오지 않게)', async () => {
+    renderAt('/setup')
+    fireEvent.click(await screen.findByLabelText(/테스트 모드/))
+    expect(loadSettings().current).toBe('test')
+    fireEvent.change(screen.getByLabelText('API 키'), { target: { value: 'sk-o' } }) // 펼쳐진 OpenAI 카드
+    fireEvent.change(screen.getByLabelText('일상 대화용 (저비용)'), { target: { value: 'mini' } })
+    fireEvent.click(screen.getByText('OpenAI (ChatGPT) 저장'))
+    expect(await screen.findByText('OpenAI (ChatGPT) 연결을 저장했어요.')).toBeTruthy()
+    expect(loadSettings().current).toBe('openai')
+  })
+
+  it('대화 화면에서 회사를 고르면 그 회사로 보내고, 답변 아래에 회사·모델을 보여 주고, 캐릭터별로 기억한다', async () => {
+    saveProviderConfig('gemini', { apiKey: 'g-key', modelLight: 'gemini-3.8-flash' })
+    setTestMode(true)
+    const fetchMock = vi.fn(async () => geminiReply())
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt('/chat/yunseo?p=chat_daily')
+    const select = await screen.findByLabelText('대화할 AI 회사')
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Gemini · gemini-3.8-flash', '테스트 모드'])
+    expect(select.value).toBe('gemini')
+
+    // 테스트 모드로 바꿔서 보내기 → 실제 AI 회사로는 안 감
+    fireEvent.change(select, { target: { value: 'test' } })
+    fireEvent.change(screen.getByLabelText('메시지'), { target: { value: '안녕' } })
+    fireEvent.click(screen.getByLabelText('보내기'))
+    expect(await screen.findByText(/테스트 모드라서/)).toBeTruthy()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect((await loadHistory('yunseo')).at(-1).provider).toBe('test')
+
+    // Gemini 로 바꿔서 보내기
+    fireEvent.change(select, { target: { value: 'gemini' } })
+    fireEvent.change(screen.getByLabelText('메시지'), { target: { value: '다시 안녕' } })
+    fireEvent.click(screen.getByLabelText('보내기'))
+    expect(await screen.findByText('제미나이 답')).toBeTruthy()
+    expect(fetchMock.mock.calls[0][0]).toContain('generativelanguage.googleapis.com')
+    expect(await screen.findByText('Gemini · gemini-3.8-flash', { selector: 'p' })).toBeTruthy() // 답변 아래 표시
+    expect(JSON.parse(localStorage.getItem('ost3.chatProvider'))).toEqual({ yunseo: 'gemini' })
+  })
+
+  it('다시 들어오면 이 캐릭터에서 마지막으로 고른 회사로 시작', async () => {
+    saveProviderConfig('gemini', { apiKey: 'g-key', modelLight: 'gemini-3.8-flash' })
+    setTestMode(true)
+    localStorage.setItem('ost3.chatProvider', JSON.stringify({ yunseo: 'test' }))
+    renderAt('/chat/yunseo?p=chat_daily')
+    expect((await screen.findByLabelText('대화할 AI 회사')).value).toBe('test')
+  })
+
+  it('캐릭터 만들기에서도 쓸 회사를 고른다 (고성능 모델 표시)', async () => {
+    saveProviderConfig('claude', { apiKey: 'c-key', modelLight: 'haiku', modelHeavy: 'sonnet' })
+    setTestMode(true)
+    renderAt('/create')
+    fireEvent.click(await screen.findByText('설정 글로 만들기'))
+    const select = screen.getByLabelText('사용할 AI')
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Claude · sonnet', '테스트 모드'])
+    fireEvent.change(select, { target: { value: 'test' } })
+    fireEvent.change(screen.getByLabelText(/캐릭터 이름/), { target: { value: '하루' } })
+    fireEvent.change(screen.getByLabelText(/설정 글/), { target: { value: '조용하지만 친구를 위해서라면 앞장서는 고등학생 탐정.' } })
+    fireEvent.click(screen.getAllByText('만들기').find((el) => el.closest('form')))
+    expect(await screen.findByText(/캐릭터를 만들었어요/, {}, { timeout: 4000 })).toBeTruthy()
+    expect(loadSettings().current).toBe('test') // 다음에도 이 회사가 기본값
   })
 })

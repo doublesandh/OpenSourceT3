@@ -10,6 +10,7 @@ import { getPersona } from '../../persona/persona.js'
 import { getPurpose, CRISIS_NOTICE } from '../../common/purposes.js'
 import { isAbortError } from '../../common/errors.js'
 import { apiChat } from '../../api/api.js'
+import { configFor, setCurrentProvider } from '../../common/config.js'
 import { loadHistory, clearHistory } from '../../memory/memory.js'
 import { useApp } from '../AppContext.jsx'
 import { useAsync } from '../hooks.js'
@@ -17,8 +18,10 @@ import { Avatar } from '../components/Avatar.jsx'
 import { Icon } from '../components/Icons.jsx'
 import { MessageText } from '../components/MessageText.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
+import { ProviderSelect } from '../components/ProviderSelect.jsx'
+import { pickProvider, providerLabel, rememberProvider, rememberedProvider } from '../providerChoice.js'
 
-function Bubble({ role, name, children }) {
+function Bubble({ role, name, meta, children }) {
   if (role === 'user') {
     return (
       <div className="flex justify-end">
@@ -36,6 +39,8 @@ function Bubble({ role, name, children }) {
         <div className="rounded-2xl rounded-tl-md bg-white px-4 py-2.5 text-[15px] leading-relaxed shadow-sm ring-1 ring-stone-200 dark:bg-stone-900 dark:ring-stone-800">
           {children}
         </div>
+        {/* 어느 회사·모델이 답했는지 (회사를 바꿔 가며 비교할 때 보려고) */}
+        {meta && <p className="mt-1 text-[11px] text-stone-400 dark:text-stone-500">{meta}</p>}
       </div>
     </div>
   )
@@ -56,7 +61,11 @@ export function ChatScreen() {
   const [params] = useSearchParams()
   const purpose = getPurpose(params.get('p'), params.get('c'))
   const baseline = params.get('b') === '1'
-  const { configured, toastError, refreshData, dataVersion } = useApp()
+  const { configured, settings, readyProviders, updateSettings, toastError, refreshData, dataVersion } = useApp()
+  // 이 캐릭터와 대화할 회사: 지금 고른 값 → 이 캐릭터에서 마지막으로 쓴 회사 → 마지막에 쓴 회사 → 첫 회사
+  // 고른 값은 캐릭터 id 와 같이 둔다 (다른 캐릭터 대화로 바로 넘어가도 이전 선택이 따라가지 않게)
+  const [picked, setPicked] = useState({ id: null, provider: '' })
+  const provider = pickProvider(readyProviders, picked.id === id ? picked.provider : '', rememberedProvider(id), settings.current)
 
   const { data: rec, loading } = useAsync(() => getPersona(id), [id, dataVersion])
   const [messages, setMessages] = useState([])
@@ -94,7 +103,15 @@ export function ChatScreen() {
     const ctrl = new AbortController()
     abortRef.current = ctrl
     try {
-      await apiChat({ personaId: id, purpose, userText: text, baseline, signal: ctrl.signal, onChunk: (c) => setStreaming((s) => (s ?? '') + c) })
+      await apiChat({
+        personaId: id,
+        purpose,
+        userText: text,
+        baseline,
+        signal: ctrl.signal,
+        config: configFor(provider, settings), // 위에서 고른 회사로 보낸다
+        onChunk: (c) => setStreaming((s) => (s ?? '') + c),
+      })
     } catch (err) {
       if (!isAbortError(err)) toastError(err)
     } finally {
@@ -104,6 +121,12 @@ export function ChatScreen() {
       refreshData()
       inputRef.current?.focus()
     }
+  }
+
+  function chooseProvider(p) {
+    setPicked({ id, provider: p })
+    rememberProvider(id, p) // 이 캐릭터는 다음에도 이 회사로
+    updateSettings(() => setCurrentProvider(p)) // 새 캐릭터·만들기 화면의 기본값도 이 회사로
   }
 
   async function clear() {
@@ -126,6 +149,7 @@ export function ChatScreen() {
             {baseline && ' · 비교용 단순 프롬프트'}
           </p>
         </div>
+        <ProviderSelect compact value={provider} onChange={chooseProvider} tier={purpose.tier} disabled={busy} />
         <button className="icon-btn" onClick={() => setConfirmClear(true)} aria-label="대화 기록 지우기" title="대화 기록 지우기" disabled={busy || !messages.length}>
           <Icon name="trash" />
         </button>
@@ -154,12 +178,12 @@ export function ChatScreen() {
             </div>
           )}
           {messages.map((m, i) => (
-            <Bubble key={`${m.at}-${i}`} role={m.role} name={name}>
+            <Bubble key={`${m.at}-${i}`} role={m.role} name={name} meta={m.provider ? [providerLabel(m.provider), m.model].filter(Boolean).join(' · ') : ''}>
               <MessageText text={m.content} />
             </Bubble>
           ))}
           {busy && (
-            <Bubble role="assistant" name={name}>
+            <Bubble role="assistant" name={name} meta={providerLabel(provider)}>
               {streaming ? <MessageText text={streaming} /> : <Typing />}
             </Bubble>
           )}

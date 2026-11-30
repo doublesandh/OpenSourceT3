@@ -5,8 +5,7 @@
  */
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { getProvider } from '../../common/providers.js'
-import { clearApiKey, loadConfig } from '../../common/config.js'
+import { clearApiKey } from '../../common/config.js'
 import { signOut } from '../../common/auth.js'
 import { exportAll, importAll, clearLocalData, deleteAccountData } from '../../storage/storage.js'
 import { useApp } from '../AppContext.jsx'
@@ -17,7 +16,7 @@ import { ConfirmModal } from '../components/Modal.jsx'
 import { Icon } from '../components/Icons.jsx'
 import { GoogleButton } from '../components/GoogleButton.jsx'
 import { Modal } from '../components/Modal.jsx'
-import { useKeyVault, hasLocalKey } from '../KeyVaultContext.jsx'
+import { useKeyVault, hasLocalKey, providerNames } from '../KeyVaultContext.jsx'
 
 function Section({ id, title, children }) {
   return (
@@ -29,15 +28,14 @@ function Section({ id, title, children }) {
 }
 
 export function SettingsScreen() {
-  const { config, setConfig, configured, user, cloudEnabled, refreshData, toast, toastError } = useApp()
-  const [editing, setEditing] = useState(!configured)
+  const { settings, updateSettings, user, cloudEnabled, refreshData, toast, toastError } = useApp()
   const [confirm, setConfirm] = useState(null) // 'local' | 'account' | 'key'
   const [logoutAsk, setLogoutAsk] = useState(false)
   const [clearKeyOnLogout, setClearKeyOnLogout] = useState(true)
   const kv = useKeyVault()
   const { hash } = useLocation()
   const nav = useNavigate()
-  const provider = getProvider(config.provider)
+  const savedIds = Object.keys(kv.info?.providers || {})
 
   useEffect(() => {
     if (hash) document.querySelector(hash)?.scrollIntoView?.()
@@ -46,10 +44,7 @@ export function SettingsScreen() {
   async function logout() {
     setLogoutAsk(false)
     try {
-      if (clearKeyOnLogout) {
-        clearApiKey()
-        setConfig({ ...loadConfig(), apiKey: '' })
-      }
+      if (clearKeyOnLogout) updateSettings(() => clearApiKey()) // 모든 회사 키 (모델 이름은 남김)
       await signOut()
     } catch (e) {
       toastError(e)
@@ -101,37 +96,7 @@ export function SettingsScreen() {
       <PageHeader title="설정" />
       <div className="space-y-4">
         <Section id="ai" title="AI 연결">
-          {configured && !editing ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-sm">
-                <p className="font-semibold">{provider?.name}</p>
-                {config.provider !== 'test' && (
-                  <p className="text-stone-500 dark:text-stone-400">
-                    저비용: {config.modelLight || '—'} · 고성능: {config.modelHeavy || '(저비용과 같음)'}
-                  </p>
-                )}
-              </div>
-              <div className="flex gap-2">
-                {config.provider !== 'test' && (
-                  <button
-                    className="btn btn-ghost"
-                    onClick={() => {
-                      clearApiKey()
-                      setConfig({ ...loadConfig(), apiKey: '' })
-                      toast('이 브라우저에서 API 키를 지웠어요.')
-                    }}
-                  >
-                    키 지우기
-                  </button>
-                )}
-                <button className="btn btn-secondary" onClick={() => setEditing(true)}>
-                  변경
-                </button>
-              </div>
-            </div>
-          ) : (
-            <ProviderSetup onSaved={() => setEditing(false)} />
-          )}
+          <ProviderSetup />
         </Section>
 
         <Section id="account" title="계정">
@@ -161,9 +126,11 @@ export function SettingsScreen() {
                 <p className="flex items-center gap-1.5 text-sm font-semibold">
                   <Icon name="key" className="size-4" /> 계정에 저장된 API 키
                 </p>
-                {kv.info ? (
+                {kv.info === undefined ? (
+                  <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">확인 중…</p>
+                ) : kv.info ? (
                   <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-                    {getProvider(kv.info.provider)?.name || kv.info.provider} · 저비용 {kv.info.modelLight || '-'} · 고성능 {kv.info.modelHeavy || '-'}
+                    {providerNames(savedIds)} 키 {savedIds.length}개
                     {kv.info.updatedAt ? ` · ${new Date(kv.info.updatedAt).toLocaleDateString('ko-KR')} 저장` : ''}
                   </p>
                 ) : (
@@ -177,9 +144,9 @@ export function SettingsScreen() {
                       불러오기
                     </button>
                   )}
-                  {hasLocalKey(config) && (
-                    <button className="btn btn-secondary px-3 py-2" onClick={() => kv.openSave(config)}>
-                      {kv.info ? '이 기기의 키로 바꾸기' : '이 기기의 키 저장'}
+                  {hasLocalKey(settings) && (
+                    <button className="btn btn-secondary px-3 py-2" onClick={() => kv.openSave()}>
+                      {kv.info ? '이 기기의 키들로 바꾸기' : '이 기기의 키 저장'}
                     </button>
                   )}
                   {kv.info && (

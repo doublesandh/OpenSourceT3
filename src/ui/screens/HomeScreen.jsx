@@ -53,7 +53,7 @@ export function HomeScreen() {
           <Icon name="key" className="size-6 shrink-0" />
           <div className="flex-1">
             <p className="font-bold">AI 연결하기</p>
-            <p className="text-sm opacity-90">내 API 키를 연결하면 캐릭터와 대화할 수 있어요. 키 없이 둘러보려면 테스트 모드를 고르세요.</p>
+            <p className="text-sm opacity-90">ChatGPT·Gemini·Claude 중 가진 회사의 API 키를 넣으면 캐릭터와 대화할 수 있어요. 키 없이 둘러보려면 테스트 모드를 켜세요.</p>
           </div>
           <Icon name="send" />
         </Link>

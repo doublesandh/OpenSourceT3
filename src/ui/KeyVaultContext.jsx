@@ -2,20 +2,26 @@
  * KeyVaultContext.jsx — API 키 계정 저장 화면 흐름 (팝업들)
  * [담당: 곽수호]   실제 암호화·저장은 storage/keyVault.js
  *
+ * 회사별 키(OpenAI·Gemini·Claude)를 비밀번호 하나로 한꺼번에 잠가 저장하고, 한꺼번에 불러온다.
+ *
  * 로그인 직후 자동으로 묻는 것
  *   - 계정에 키 있음 + 이 기기에 키 없음 → "저장된 API 키를 불러오시겠습니까?" (비밀번호 입력)
  *   - 계정에 키 없음 + 이 기기에 키 있음 → "이 API 키를 계정에 저장할까요?" (비밀번호 정하기)
+ *
+ * 계정에 이미 키가 있을 때 저장하면 지금 비밀번호를 받아 계정의 키와 합쳐서 저장한다
+ * (계정에만 있는 다른 회사 키가 지워지지 않게).
  *   "아니요"를 누르면 이 기기에서는 그 계정으로 다시 묻지 않는다 (설정에서 언제든 가능).
  *
  * 화면에서는 const { info, openLoad, openSave, openChange, removeFromAccount } = useKeyVault()
+ *   info.providers = { 회사: { modelLight, modelHeavy } } — 계정에 저장된 회사 목록 (키는 없음)
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { getProvider } from '../common/providers.js'
-import { loadConfig } from '../common/config.js'
+import { listProviders } from '../common/providers.js'
+import { loadSettings, saveProviderConfig, setCurrentProvider, configuredProviders } from '../common/config.js'
 import {
   getAccountKeyInfo,
-  saveKeyToAccount,
+  saveKeysToAccount,
   unlockKeyFromAccount,
   changeKeyPassword,
   deleteKeyFromAccount,
@@ -45,16 +51,26 @@ function setDismissed(uid) {
   }
 }
 
-/** 이 기기에 실제 AI 키가 있는지 (테스트 모드 제외) */
-export function hasLocalKey(config) {
-  return Boolean(config.provider && config.provider !== 'test' && config.apiKey)
+/** 이 기기에 실제 AI 키가 하나라도 있는지 (테스트 모드 제외) */
+export function hasLocalKey(settings) {
+  return Object.values(settings?.providers || {}).some((p) => p?.apiKey)
+}
+
+/** 회사 id 목록 → "OpenAI (ChatGPT) · Google Gemini" */
+export function providerNames(ids) {
+  return listProviders()
+    .filter((p) => ids.includes(p.id))
+    .map((p) => p.name)
+    .join(' · ')
 }
 
 export function KeyVaultProvider({ children }) {
-  const { config, setConfig, user, ready, migrateOpen, toast, toastError } = useApp()
+  const { settings, updateSettings, user, ready, migrateOpen, toast, toastError } = useApp()
   const navigate = useNavigate()
-  const [info, setInfo] = useState(null) // 계정에 저장된 키 정보 (없으면 null)
-  const [modal, setModal] = useState(null) // { kind: 'load'|'save'|'change', auto?: bool, cfg? }
+  // 계정에 저장된 키 정보: undefined = 아직 모름(불러오는 중·실패), null = 없음, 객체 = 있음
+  const [info, setInfo] = useState(undefined)
+  // kind: 'load' 불러오기 | 'save' 처음 저장(비밀번호 정하기) | 'merge' 계정 키와 합쳐 저장(지금 비밀번호) | 'change'
+  const [modal, setModal] = useState(null) // { kind, auto?: bool }
   const [confirmForget, setConfirmForget] = useState(false)
   const [forgetting, setForgetting] = useState(false)
   const uid = user?.id ?? null
@@ -64,6 +80,7 @@ export function KeyVaultProvider({ children }) {
     if (!uid) setInfo(null)
   }, [uid])
 
+  /** 정보를 새로 받는다. 실패하면 undefined (없다고 착각해 덮어쓰지 않게) */
   const refreshInfo = useCallback(async () => {
     if (!uid) {
       setInfo(null)
@@ -75,7 +92,7 @@ export function KeyVaultProvider({ children }) {
       return i
     } catch (e) {
       toastError(e)
-      return null
+      return undefined
     }
   }, [uid, toastError])
 
@@ -84,15 +101,15 @@ export function KeyVaultProvider({ children }) {
     if (!ready || !uid || migrateOpen) return
     let alive = true
     refreshInfo().then((i) => {
-      if (!alive || isDismissed(uid)) return
-      const local = hasLocalKey(config)
+      if (!alive || isDismissed(uid) || i === undefined) return
+      const local = hasLocalKey(loadSettings())
       if (i && !local) setModal({ kind: 'load', auto: true })
-      else if (!i && local) setModal({ kind: 'save', auto: true, cfg: config })
+      else if (!i && local) setModal({ kind: 'save', auto: true })
     })
     return () => {
       alive = false
     }
-    // config 는 일부러 넣지 않는다: 설정을 바꿀 때마다 다시 묻지 않게 (로그인했을 때만)
+    // settings 는 일부러 넣지 않는다: 설정을 바꿀 때마다 다시 묻지 않게 (로그인했을 때만)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, uid, migrateOpen, refreshInfo])
 
@@ -106,13 +123,26 @@ export function KeyVaultProvider({ children }) {
   async function handleSubmit({ password, newPassword }) {
     if (modal.kind === 'load') {
       const k = await unlockKeyFromAccount(password)
-      // 렌더링 때의 config 대신 지금 저장된 설정 위에 덮어쓴다
-      setConfig({ ...loadConfig(), provider: k.provider, apiKey: k.apiKey, modelLight: k.modelLight, modelHeavy: k.modelHeavy })
-      toast(`${getProvider(k.provider)?.name || k.provider} API 키를 불러왔어요.`)
+      const ids = Object.keys(k.providers || {})
+      // 계정에 있는 회사만 덮어쓰고, 이 기기에만 있는 다른 회사 키는 그대로 둔다
+      updateSettings(() => {
+        for (const id of ids) saveProviderConfig(id, k.providers[id])
+        // 고른 회사가 없거나 테스트 모드였으면 불러온 첫 회사로 (실제 키가 생겼는데 더미 답변이 나오지 않게)
+        const cur = loadSettings().current
+        if ((cur === 'test' || !configuredProviders().includes(cur)) && ids[0]) setCurrentProvider(ids[0])
+      })
+      toast(`${providerNames(ids)} API 키 ${ids.length}개를 불러왔어요.`)
     } else if (modal.kind === 'save') {
-      const cfg = modal.cfg || loadConfig()
-      await saveKeyToAccount(cfg, newPassword)
+      // 렌더링 때의 값 대신 지금 저장된 설정으로 (방금 저장한 카드까지 포함)
+      await saveKeysToAccount(loadSettings().providers, newPassword)
       toast('API 키를 비밀번호로 잠가 계정에 저장했어요.')
+    } else if (modal.kind === 'merge') {
+      // 계정의 키를 풀어서, 이 기기의 키를 그 위에 덮은 뒤 같은 비밀번호로 다시 잠근다
+      const acct = await unlockKeyFromAccount(password)
+      const merged = { ...acct.providers }
+      for (const [id, p] of Object.entries(loadSettings().providers)) if (p?.apiKey) merged[id] = p
+      await saveKeysToAccount(merged, password)
+      toast('이 기기의 키를 계정에 저장했어요. 계정에만 있던 다른 회사 키도 그대로예요.')
     } else if (modal.kind === 'change') {
       await changeKeyPassword(password, newPassword)
       toast('API 키 비밀번호를 바꿨어요.')
@@ -146,7 +176,12 @@ export function KeyVaultProvider({ children }) {
         await refreshInfo()
         setModal({ kind: 'load' })
       },
-      openSave: (cfg) => setModal({ kind: 'save', cfg }),
+      // 계정에 키가 이미 있는지 새로 확인한 뒤: 있으면 합쳐 저장(지금 비밀번호), 없으면 새 비밀번호 정하기
+      openSave: async () => {
+        const i = await refreshInfo()
+        if (i === undefined) return // 확인 실패 → 덮어쓰지 않게 열지 않는다 (오류는 이미 알림)
+        setModal({ kind: i ? 'merge' : 'save' })
+      },
       openChange: () => setModal({ kind: 'change' }),
       removeFromAccount: async () => {
         await deleteKeyFromAccount()
@@ -156,20 +191,32 @@ export function KeyVaultProvider({ children }) {
     [info, refreshInfo],
   )
 
-  const providerName = getProvider(info?.provider)?.name || info?.provider
-  const saveCfg = modal?.cfg || config
+  const savedIds = Object.keys(info?.providers || {})
+  const localIds = Object.entries(settings.providers || {})
+    .filter(([, p]) => p?.apiKey)
+    .map(([id]) => id)
+  const accountOnly = savedIds.filter((id) => !localIds.includes(id))
   const texts = {
     load: {
       title: '저장된 API 키를 불러오시겠습니까?',
-      description: info ? `${providerName} · 저비용 ${info.modelLight || '-'} · 고성능 ${info.modelHeavy || '-'}` : '',
+      description: savedIds.length ? `${providerNames(savedIds)} 키 ${savedIds.length}개가 저장돼 있어요.` : '',
       submitText: '불러오기',
       cancelText: modal?.auto ? '아니요' : '취소',
     },
     save: {
-      title: info ? '계정에 저장된 키를 이 키로 바꿀까요?' : '이 API 키를 계정에 저장할까요?',
-      description: `${getProvider(saveCfg.provider)?.name || saveCfg.provider}의 키를 비밀번호로 잠가 계정에 저장해요. 다른 기기에서는 로그인 후 이 비밀번호만 입력하면 돼요. 원래 키는 서버에 저장되지 않아요.`,
+      title: '이 API 키를 계정에 저장할까요?',
+      description: `${providerNames(localIds) || 'API'} 키를 비밀번호 하나로 잠가 계정에 저장해요. 다른 기기에서는 로그인 후 이 비밀번호만 입력하면 돼요. 원래 키는 서버에 저장되지 않아요.`,
       submitText: '저장',
       cancelText: modal?.auto ? '아니요' : '취소',
+    },
+    merge: {
+      title: '계정에 저장된 키를 이 기기의 키로 바꿀까요?',
+      description:
+        `${providerNames(localIds) || 'API'} 키를 계정에 저장해요.` +
+        (accountOnly.length ? ` 계정에만 있는 ${providerNames(accountOnly)} 키는 그대로 남아요.` : '') +
+        ' 지금 쓰는 API 키 비밀번호를 입력해 주세요.',
+      submitText: '저장',
+      cancelText: '취소',
     },
     change: { title: 'API 키 비밀번호 바꾸기', description: '', submitText: '바꾸기', cancelText: '취소' },
   }
@@ -185,7 +232,7 @@ export function KeyVaultProvider({ children }) {
         description={t.description}
         submitText={t.submitText}
         cancelText={t.cancelText}
-        lockedSeconds={modal?.kind === 'load' ? info?.lockedSeconds || 0 : 0}
+        lockedSeconds={modal?.kind === 'load' || modal?.kind === 'merge' ? info?.lockedSeconds || 0 : 0}
         onSubmit={handleSubmit}
         onClose={close}
         onForgot={() => setConfirmForget(true)}

@@ -11,7 +11,7 @@ const auth = vi.hoisted(() => ({ user: null }))
 const vault = vi.hoisted(() => ({
   info: null,
   getAccountKeyInfo: null,
-  saveKeyToAccount: null,
+  saveKeysToAccount: null,
   unlockKeyFromAccount: null,
   changeKeyPassword: null,
   deleteKeyFromAccount: null,
@@ -29,7 +29,7 @@ vi.mock('../common/auth.js', () => ({
 vi.mock('../storage/keyVault.js', async (orig) => ({
   ...(await orig()),
   getAccountKeyInfo: (...a) => vault.getAccountKeyInfo(...a),
-  saveKeyToAccount: (...a) => vault.saveKeyToAccount(...a),
+  saveKeysToAccount: (...a) => vault.saveKeysToAccount(...a),
   unlockKeyFromAccount: (...a) => vault.unlockKeyFromAccount(...a),
   changeKeyPassword: (...a) => vault.changeKeyPassword(...a),
   deleteKeyFromAccount: (...a) => vault.deleteKeyFromAccount(...a),
@@ -44,11 +44,22 @@ vi.mock('../storage/storage.js', async (orig) => ({
 
 const { App } = await import('./App.jsx')
 const { signInWithGoogle } = await import('../common/auth.js')
-const { saveConfig, loadConfig } = await import('../common/config.js')
+const { saveConfig, loadConfig, configFor, configuredProviders, saveProviderConfig } = await import('../common/config.js')
 const { clearLocalData, setActiveUser } = await import('../storage/storage.js')
 const { AppError, ErrCode } = await import('../common/errors.js')
 
 const KEY_CFG = { provider: 'gemini', apiKey: 'AIza-real', modelLight: 'gemini-3.5-flash-lite', modelHeavy: 'gemini-3.8-flash' }
+const { provider: _p, ...GEMINI } = KEY_CFG // eslint-disable-line no-unused-vars
+
+/** 계정에 저장된 키 정보 (keyVault.getAccountKeyInfo 모양) */
+const savedInfo = (ids = ['gemini'], lockedSeconds = 0) => ({
+  providers: Object.fromEntries(ids.map((id) => [id, { modelLight: `${id}-light`, modelHeavy: `${id}-heavy` }])),
+  provider: ids[0],
+  modelLight: `${ids[0]}-light`,
+  modelHeavy: `${ids[0]}-heavy`,
+  updatedAt: 0,
+  lockedSeconds,
+})
 
 function renderAt(path) {
   return render(
@@ -67,8 +78,8 @@ beforeEach(async () => {
   auth.user = null
   vault.info = null
   vault.getAccountKeyInfo = vi.fn(async () => vault.info)
-  vault.saveKeyToAccount = vi.fn(async () => {})
-  vault.unlockKeyFromAccount = vi.fn(async () => KEY_CFG)
+  vault.saveKeysToAccount = vi.fn(async () => {})
+  vault.unlockKeyFromAccount = vi.fn(async () => ({ ...KEY_CFG, providers: { gemini: GEMINI } }))
   vault.changeKeyPassword = vi.fn(async () => {})
   vault.deleteKeyFromAccount = vi.fn(async () => {
     vault.info = null
@@ -114,7 +125,7 @@ describe('로그인 후 API 키 팝업', () => {
   })
 
   it('계정에 키가 있고 이 기기에 없으면 "불러오시겠습니까?" → 비밀번호 → 설정 완료', async () => {
-    vault.info = { provider: 'gemini', modelLight: KEY_CFG.modelLight, modelHeavy: KEY_CFG.modelHeavy, updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     renderAt('/')
     expect(await screen.findByText('저장된 API 키를 불러오시겠습니까?')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('API 키 비밀번호'), { target: { value: 'my password' } })
@@ -124,8 +135,27 @@ describe('로그인 후 API 키 팝업', () => {
     await waitFor(() => expect(screen.queryByText('저장된 API 키를 불러오시겠습니까?')).toBeNull())
   })
 
+  it('여러 회사 키를 한 번에 불러오고, 이 기기에만 있던 다른 회사 키는 그대로', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-local', modelLight: 'mini' }) // 이 기기에만 있는 키
+    localStorage.setItem('ost3.keyPromptDismissed.u1', '1')
+    vault.info = savedInfo(['gemini', 'claude'])
+    vault.unlockKeyFromAccount = vi.fn(async () => ({
+      ...KEY_CFG,
+      providers: { gemini: GEMINI, claude: { apiKey: 'sk-ant', modelLight: 'haiku', modelHeavy: 'sonnet' } },
+    }))
+    renderAt('/settings')
+    fireEvent.click(await screen.findByText('불러오기'))
+    expect(await screen.findByText(/Google Gemini · Anthropic Claude 키 2개가 저장돼/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('API 키 비밀번호'), { target: { value: 'my password' } })
+    fireEvent.click(screen.getAllByText('불러오기').at(-1))
+    await waitFor(() => expect(configuredProviders()).toEqual(['openai', 'gemini', 'claude']))
+    expect(configFor('claude')).toMatchObject({ apiKey: 'sk-ant', modelHeavy: 'sonnet' })
+    expect(configFor('openai')).toMatchObject({ apiKey: 'sk-local', modelLight: 'mini' }) // 이 기기에만 있던 키는 그대로
+    expect(await screen.findByText(/키 2개를 불러왔어요/)).toBeTruthy()
+  })
+
   it('비밀번호가 틀리면 남은 기회, 잠기면 남은 초를 보여 주고 창은 그대로', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     vault.unlockKeyFromAccount = vi
       .fn()
       .mockRejectedValueOnce(new AppError(ErrCode.WRONG_PASSWORD, '', null, { remaining: 4 }))
@@ -142,7 +172,7 @@ describe('로그인 후 API 키 팝업', () => {
   })
 
   it('"아니요"를 누르면 이 기기에서는 다시 묻지 않는다', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     renderAt('/')
     fireEvent.click(await screen.findByText('아니요'))
     cleanup()
@@ -166,13 +196,25 @@ describe('로그인 후 API 키 팝업', () => {
     expect(await screen.findByText(/서로 달라요/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('한 번 더 입력'), { target: { value: 'long enough 1' } })
     fireEvent.click(screen.getByText('저장'))
-    await waitFor(() => expect(vault.saveKeyToAccount).toHaveBeenCalled())
-    expect(vault.saveKeyToAccount.mock.calls[0][0]).toMatchObject(KEY_CFG)
-    expect(vault.saveKeyToAccount.mock.calls[0][1]).toBe('long enough 1')
+    await waitFor(() => expect(vault.saveKeysToAccount).toHaveBeenCalled())
+    expect(vault.saveKeysToAccount.mock.calls[0][0]).toMatchObject({ gemini: GEMINI })
+    expect(vault.saveKeysToAccount.mock.calls[0][1]).toBe('long enough 1')
+  })
+
+  it('여러 회사 키가 있으면 전부 한꺼번에 저장한다', async () => {
+    saveConfig({ ...KEY_CFG, rememberKey: true })
+    saveProviderConfig('openai', { apiKey: 'sk-local', modelLight: 'mini' })
+    renderAt('/')
+    expect(await screen.findByText(/OpenAI \(ChatGPT\) · Google Gemini 키를 비밀번호 하나로/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('API 키 비밀번호 정하기'), { target: { value: 'long enough 1' } })
+    fireEvent.change(screen.getByLabelText('한 번 더 입력'), { target: { value: 'long enough 1' } })
+    fireEvent.click(screen.getByText('저장'))
+    await waitFor(() => expect(vault.saveKeysToAccount).toHaveBeenCalled())
+    expect(vault.saveKeysToAccount.mock.calls[0][0]).toMatchObject({ gemini: GEMINI, openai: { apiKey: 'sk-local', modelLight: 'mini' } })
   })
 
   it('이 기기와 계정에 둘 다 키가 있으면 묻지 않는다', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     saveConfig({ ...KEY_CFG, rememberKey: true })
     renderAt('/')
     await screen.findByText('내 캐릭터')
@@ -182,7 +224,7 @@ describe('로그인 후 API 키 팝업', () => {
   })
 
   it('이미 잠겨 있으면 창을 열 때부터 남은 초를 보여 주고 버튼을 막는다', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 20 }
+    vault.info = savedInfo(['gemini'], 20)
     renderAt('/')
     expect(await screen.findByText(/20초 뒤에 다시/)).toBeTruthy()
     expect(screen.getByText('불러오기').closest('button').disabled).toBe(true)
@@ -199,7 +241,7 @@ describe('로그인 후 API 키 팝업', () => {
   })
 
   it('비밀번호를 잊었어요 → 확인 → 계정의 키 삭제', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     renderAt('/')
     fireEvent.click(await screen.findByText('비밀번호를 잊었어요'))
     fireEvent.click(await screen.findByText('지우기'))
@@ -216,28 +258,29 @@ describe('설정 → 계정', () => {
   it('AI 연결 저장: 계정에 키가 없으면 "계정에도 저장"이 켜져 있어 비밀번호 창이 뜬다', async () => {
     saveConfig({ ...KEY_CFG, rememberKey: true })
     renderAt('/settings')
-    fireEvent.click(await screen.findByText('변경'))
+    await screen.findByText(/저장된 키가 없어요/) // 계정 정보를 받은 뒤에만 기본으로 켠다
+    fireEvent.click(await screen.findByText('변경')) // Gemini 카드 펼치기 (키가 있는 카드만 "변경")
     const box = await screen.findByLabelText(/계정에도 저장/)
     expect(box.checked).toBe(true)
-    fireEvent.click(screen.getByText('저장'))
+    fireEvent.click(screen.getByText('Google Gemini 저장'))
     expect(await screen.findByText(/계정에 저장할까요/)).toBeTruthy()
   })
 
   it('AI 연결 저장: 계정에 이미 키가 있으면 기본으로 끄고, 저장해도 비밀번호 창이 안 뜬다', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     saveConfig({ ...KEY_CFG, rememberKey: true })
     renderAt('/settings')
     await screen.findByText(/계정에 저장된 API 키/)
     fireEvent.click(await screen.findByText('변경'))
-    const box = await screen.findByLabelText(/이 키로 바꾸기/)
+    const box = await screen.findByLabelText(/계정에 저장된 키도 바꾸기/)
     expect(box.checked).toBe(false)
-    fireEvent.click(screen.getByText('저장'))
-    await new Promise((r) => setTimeout(r, 50))
+    fireEvent.click(screen.getByText('Google Gemini 저장'))
+    expect(await screen.findByText('Google Gemini 연결을 저장했어요.')).toBeTruthy()
     expect(screen.queryByText(/계정에 저장된 키를 이 키로 바꿀까요/)).toBeNull()
   })
 
   it('설정에서 불러오기를 열면 잠금 정보를 새로 받는다 (낡은 남은 시간 안 보임)', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 20 }
+    vault.info = savedInfo(['gemini'], 20)
     renderAt('/settings')
     const loadButton = await screen.findByText('불러오기') // 키 정보는 늦게 도착할 수 있으니 버튼이 뜰 때까지 기다린다
     vault.info = { ...vault.info, lockedSeconds: 0 } // 그사이 잠금이 풀림
@@ -247,8 +290,41 @@ describe('설정 → 계정', () => {
     expect(screen.getAllByText('불러오기').at(-1).closest('button').disabled).toBe(false)
   })
 
+  it('계정에 키가 이미 있으면 지금 비밀번호로 풀어서 합쳐 저장한다 (계정에만 있는 회사 키를 지우지 않음)', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-local', modelLight: 'mini' })
+    vault.info = savedInfo(['gemini', 'claude'])
+    const claude = { apiKey: 'sk-ant', modelLight: 'haiku', modelHeavy: 'sonnet' }
+    vault.unlockKeyFromAccount = vi.fn(async () => ({ ...KEY_CFG, providers: { gemini: GEMINI, claude } }))
+    renderAt('/settings')
+    fireEvent.click(await screen.findByText('이 기기의 키들로 바꾸기'))
+    expect(await screen.findByText(/계정에만 있는 Google Gemini · Anthropic Claude 키는 그대로/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('API 키 비밀번호'), { target: { value: 'my password' } })
+    fireEvent.click(screen.getByText('저장'))
+    await waitFor(() => expect(vault.saveKeysToAccount).toHaveBeenCalled())
+    expect(vault.unlockKeyFromAccount).toHaveBeenCalledWith('my password')
+    const [saved, pw] = vault.saveKeysToAccount.mock.calls[0]
+    expect(Object.keys(saved).sort()).toEqual(['claude', 'gemini', 'openai'])
+    expect(saved.claude).toEqual(claude)
+    expect(saved.openai).toMatchObject({ apiKey: 'sk-local' })
+    expect(pw).toBe('my password') // 같은 비밀번호로 다시 잠금
+  })
+
+  it('계정 정보를 받지 못하면 저장 창을 열지 않는다 (없다고 착각해 덮어쓰지 않게)', async () => {
+    saveConfig({ ...KEY_CFG, rememberKey: true })
+    vault.info = savedInfo(['claude'])
+    renderAt('/settings')
+    const btn = await screen.findByText('이 기기의 키들로 바꾸기')
+    vault.getAccountKeyInfo = vi.fn(async () => {
+      throw new AppError(ErrCode.NETWORK, 'offline')
+    })
+    fireEvent.click(btn)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.queryByText(/계정에 저장할까요|이 기기의 키로 바꿀까요/)).toBeNull()
+    expect(vault.saveKeysToAccount).not.toHaveBeenCalled()
+  })
+
   it('비밀번호 바꾸기', async () => {
-    vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo()
     renderAt('/settings')
     fireEvent.click(await screen.findByText('비밀번호 바꾸기'))
     fireEvent.change(await screen.findByLabelText('지금 비밀번호'), { target: { value: 'old password' } })
@@ -259,12 +335,12 @@ describe('설정 → 계정', () => {
   })
 
   it('저장된 키 정보와 관리 버튼, 로그아웃할 때 이 브라우저의 키 지우기', async () => {
-    vault.info = { provider: 'gemini', modelLight: 'lite-a', modelHeavy: 'flash-b', updatedAt: 0, lockedSeconds: 0 }
+    vault.info = savedInfo(['gemini', 'claude'])
     saveConfig({ ...KEY_CFG, rememberKey: true })
     renderAt('/settings')
-    expect(await screen.findByText(/저비용 lite-a · 고성능 flash-b/)).toBeTruthy()
+    expect(await screen.findByText(/Google Gemini · Anthropic Claude 키 2개/)).toBeTruthy()
     expect(screen.getByText('비밀번호 바꾸기')).toBeTruthy()
-    expect(screen.getByText('이 기기의 키로 바꾸기')).toBeTruthy()
+    expect(screen.getByText('이 기기의 키들로 바꾸기')).toBeTruthy()
     fireEvent.click(screen.getByText('로그아웃'))
     const check = await screen.findByLabelText(/이 브라우저의 API 키도 지우기/)
     expect(check.checked).toBe(true)
