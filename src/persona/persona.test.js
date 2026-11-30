@@ -121,6 +121,14 @@ describe('AI로 만들기 (테스트 모드)', () => {
     expect(rec.persona.character.source).toBe('자체 창작')
     await expect(createPersonaFromText({ name: '하루', text: '짧음' })).rejects.toMatchObject({ code: 'INVALID_ARG' })
   })
+  it('config 로 쓸 회사를 고른다 (저장된 설정과 상관없이)', async () => {
+    localStorage.clear() // 저장된 회사가 없는 상태
+    const text = '조용하지만 친구를 위해서라면 앞장서는 고등학생 탐정.'
+    await expect(createPersonaFromText({ name: '하루', text })).rejects.toMatchObject({ code: 'NOT_CONFIGURED' })
+    const config = { provider: 'test', apiKey: '', modelLight: '', modelHeavy: '', temperature: null, rememberKey: true }
+    expect((await createPersonaFromText({ name: '하루', text, config })).persona.character.name).toBe('하루')
+    expect((await createPersonaFromSearch({ name: '테스트 캐릭터', config })).origin).toBe('search')
+  })
   it('이름이 없으면 바로 거절', async () => {
     await expect(createPersonaFromSearch({ name: ' ' })).rejects.toMatchObject({ code: 'INVALID_ARG' })
   })

@@ -69,18 +69,18 @@ export async function importPersonaJson(text) {
   return savePersona(obj, { origin: 'import' })
 }
 
-/** 검색으로 만들기 + 저장 (generate.js 설명 참고) */
-export async function createPersonaFromSearch({ name, source, keywords, onProgress, signal }) {
-  const { persona, sources } = await generateFromSearch({ name, source, keywords, onProgress, signal })
+/** 검색으로 만들기 + 저장 (generate.js 설명 참고). config 로 쓸 회사를 고른다 (생략하면 지금 고른 회사) */
+export async function createPersonaFromSearch({ name, source, keywords, onProgress, signal, config }) {
+  const { persona, sources } = await generateFromSearch({ name, source, keywords, onProgress, signal, config })
   onProgress?.({ percent: 95, step: '저장 중' })
   const rec = await savePersona(persona, { origin: 'search', sources })
   onProgress?.({ percent: 100, step: '완료' })
   return rec
 }
 
-/** 설정 글로 만들기 + 저장 */
-export async function createPersonaFromText({ name, source, text, onProgress, signal }) {
-  const { persona } = await generateFromText({ name, source, text, onProgress, signal })
+/** 설정 글로 만들기 + 저장. config 로 쓸 회사를 고른다 */
+export async function createPersonaFromText({ name, source, text, onProgress, signal, config }) {
+  const { persona } = await generateFromText({ name, source, text, onProgress, signal, config })
   onProgress?.({ percent: 95, step: '저장 중' })
   const rec = await savePersona(persona, { origin: 'text' })
   onProgress?.({ percent: 100, step: '완료' })
