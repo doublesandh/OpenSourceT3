@@ -19,7 +19,10 @@ beforeEach(async () => {
   localStorage.clear()
   await clearLocalData()
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  cleanup() // 마지막 테스트의 화면도 내려서, 테스트 환경이 닫힌 뒤 React 가 그리려다 오류 나지 않게
+  vi.unstubAllGlobals()
+})
 
 describe('화면', () => {
   it('처음 열면 AI 연결 안내와 샘플 캐릭터', async () => {

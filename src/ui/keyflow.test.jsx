@@ -1,6 +1,6 @@
 // [곽수호] 로그인 첫 화면 + API 키 불러오기/저장 팝업 테스트
 // 로그인(Supabase)과 keyVault 는 가짜로 바꿔서 화면 흐름만 확인한다.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor, configure } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 
@@ -74,6 +74,8 @@ beforeEach(async () => {
     vault.info = null
   })
 })
+
+afterEach(() => cleanup()) // 마지막 테스트의 화면도 내린다 (테스트 환경이 닫힌 뒤 그리기 오류 방지)
 
 describe('처음 시작 화면', () => {
   it('처음 열면 시작 화면 → 로그인 없이 써 보기 → 홈, 다음부터는 바로 홈', async () => {
