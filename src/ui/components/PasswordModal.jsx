@@ -32,16 +32,20 @@ export function PasswordModal({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [lockLeft, setLockLeft] = useState(0)
+  const [openedAs, setOpenedAs] = useState(null)
 
-  // 창을 열 때마다 입력 초기화
-  useEffect(() => {
+  // 창을 열 때마다 입력 초기화.
+  // useEffect 로 하면 화면이 먼저 보이고 나서 지워져서, 아주 빨리 입력하면 입력한 글자가 사라질 수 있다 → 그리는 중에 바로 초기화
+  const openKey = open ? `${mode}:${lockedSeconds}` : null
+  if (openKey !== openedAs) {
+    setOpenedAs(openKey)
     if (open) {
       setValues({ current: '', next: '', confirm: '' })
       setError('')
       setBusy(false)
       setLockLeft(lockedSeconds || 0)
     }
-  }, [open, mode, lockedSeconds])
+  }
 
   // 잠김 남은 시간 세기
   useEffect(() => {

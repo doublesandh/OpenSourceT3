@@ -1,8 +1,11 @@
 // [곽수호] 로그인 첫 화면 + API 키 불러오기/저장 팝업 테스트
 // 로그인(Supabase)과 keyVault 는 가짜로 바꿔서 화면 흐름만 확인한다.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, fireEvent, cleanup, waitFor, configure } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
+
+// 컴퓨터가 바쁠 때(CI, 테스트 여러 개 동시 실행) 화면이 늦게 바뀌어도 실패하지 않게 기다리는 시간을 늘린다 (기본 1초)
+configure({ asyncUtilTimeout: 4000 })
 
 const auth = vi.hoisted(() => ({ user: null }))
 const vault = vi.hoisted(() => ({
@@ -71,6 +74,8 @@ beforeEach(async () => {
     vault.info = null
   })
 })
+
+afterEach(() => cleanup()) // 마지막 테스트의 화면도 내린다 (테스트 환경이 닫힌 뒤 그리기 오류 방지)
 
 describe('처음 시작 화면', () => {
   it('처음 열면 시작 화면 → 로그인 없이 써 보기 → 홈, 다음부터는 바로 홈', async () => {
@@ -234,9 +239,9 @@ describe('설정 → 계정', () => {
   it('설정에서 불러오기를 열면 잠금 정보를 새로 받는다 (낡은 남은 시간 안 보임)', async () => {
     vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 20 }
     renderAt('/settings')
-    await screen.findByText(/계정에 저장된 API 키/)
+    const loadButton = await screen.findByText('불러오기') // 키 정보는 늦게 도착할 수 있으니 버튼이 뜰 때까지 기다린다
     vault.info = { ...vault.info, lockedSeconds: 0 } // 그사이 잠금이 풀림
-    fireEvent.click(screen.getByText('불러오기'))
+    fireEvent.click(loadButton)
     await screen.findByText('저장된 API 키를 불러오시겠습니까?')
     expect(screen.queryByText(/초 뒤에 다시/)).toBeNull()
     expect(screen.getAllByText('불러오기').at(-1).closest('button').disabled).toBe(false)
