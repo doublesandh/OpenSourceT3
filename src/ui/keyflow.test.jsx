@@ -234,9 +234,9 @@ describe('설정 → 계정', () => {
   it('설정에서 불러오기를 열면 잠금 정보를 새로 받는다 (낡은 남은 시간 안 보임)', async () => {
     vault.info = { provider: 'gemini', modelLight: '', modelHeavy: '', updatedAt: 0, lockedSeconds: 20 }
     renderAt('/settings')
-    await screen.findByText(/계정에 저장된 API 키/)
+    const loadButton = await screen.findByText('불러오기') // 키 정보는 늦게 도착할 수 있으니 버튼이 뜰 때까지 기다린다
     vault.info = { ...vault.info, lockedSeconds: 0 } // 그사이 잠금이 풀림
-    fireEvent.click(screen.getByText('불러오기'))
+    fireEvent.click(loadButton)
     await screen.findByText('저장된 API 키를 불러오시겠습니까?')
     expect(screen.queryByText(/초 뒤에 다시/)).toBeNull()
     expect(screen.getAllByText('불러오기').at(-1).closest('button').disabled).toBe(false)
