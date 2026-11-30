@@ -104,6 +104,8 @@ export async function apiChat({ personaId, purpose = null, userText, baseline = 
 
   let received = ''
   const purposeId = purpose?.id ?? null
+  // 어느 회사·모델이 답했는지 답변 기록에 남긴다 (회사를 바꿔 가며 같은 캐릭터의 일관성을 비교할 때 근거)
+  const answeredBy = { provider: cfg.provider, model }
   try {
     const reply = await impl.chat({
       cfg,
@@ -120,7 +122,7 @@ export async function apiChat({ personaId, purpose = null, userText, baseline = 
     const final = postProcess(reply)
     await appendMessages(personaId, [
       { role: 'user', content: text, purposeId },
-      { role: 'assistant', content: final, purposeId },
+      { role: 'assistant', content: final, purposeId, ...answeredBy },
     ])
     return final
   } catch (e) {
@@ -128,7 +130,7 @@ export async function apiChat({ personaId, purpose = null, userText, baseline = 
     if (received) {
       await appendMessages(personaId, [
         { role: 'user', content: text, purposeId },
-        { role: 'assistant', content: `${received.trim()} …(중단됨)`, purposeId },
+        { role: 'assistant', content: `${received.trim()} …(중단됨)`, purposeId, ...answeredBy },
       ]).catch(() => {})
     }
     throw e

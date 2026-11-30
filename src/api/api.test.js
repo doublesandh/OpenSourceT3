@@ -63,6 +63,7 @@ describe('테스트 모드 대화', () => {
     const h = await loadHistory(personaId)
     expect(h.map((m) => m.role)).toEqual(['user', 'assistant'])
     expect(h[0].purposeId).toBe('study_physics')
+    expect(h[1].provider).toBe('test')
   })
   it('두 번째 턴은 이전 대화를 참고', async () => {
     await apiChat({ personaId, userText: '1' })
@@ -113,6 +114,17 @@ describe('OpenAI 호환 (OpenAI·Gemini)', () => {
     expect(body.messages[0].role).toBe('system')
     expect(body.messages[0].content.startsWith(SAFETY_PROMPT)).toBe(true)
     expect('temperature' in body).toBe(false) // 설정 안 하면 보내지 않는다
+    const h = await loadHistory(personaId)
+    expect(h.at(-1)).toMatchObject({ role: 'assistant', content: '안녕', provider: 'openai', model: 'big' })
+  })
+  it('config 로 다른 회사를 고르면 그 회사로 보내고 그 회사로 기록', async () => {
+    const fetchMock = vi.fn(async () => sseResponse(['data: {"choices":[{"delta":{"content":"g"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']))
+    vi.stubGlobal('fetch', fetchMock)
+    const config = { provider: 'gemini', apiKey: 'g-key', modelLight: 'gemini-x', modelHeavy: '', temperature: null, rememberKey: true }
+    await apiChat({ personaId, userText: '안녕', config })
+    expect(fetchMock.mock.calls[0][0]).toContain('generativelanguage.googleapis.com')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe('gemini-x')
+    expect((await loadHistory(personaId)).at(-1)).toMatchObject({ provider: 'gemini', model: 'gemini-x' })
   })
   it('HTTP 오류 코드 변환', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ error: { message: 'bad key' } }, 401)))
