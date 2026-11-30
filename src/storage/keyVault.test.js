@@ -33,12 +33,12 @@ vi.mock('../common/auth.js', async () => {
           case 'save_user_keys': {
             if (server.oldSchema) return { data: null, error: { message: 'Could not find the function public.save_user_keys' } }
             if (args.p_iterations < 1000) return { data: null, error: { message: 'invalid arguments' } }
-            const first = Object.keys(args.p_providers).sort()[0]
+            // schema.sql 과 같이 예전 칸에는 'multi' (업데이트 전 탭이 키 하나로 착각하지 않게)
             server.rows.set(uid, {
               ...args,
-              p_provider: first,
-              p_model_light: args.p_providers[first].model_light,
-              p_model_heavy: args.p_providers[first].model_heavy,
+              p_provider: 'multi',
+              p_model_light: '',
+              p_model_heavy: '',
               providers: args.p_providers,
               failed: 0,
               locked_until: null,
@@ -256,6 +256,14 @@ describe('여러 회사 키 한꺼번에', () => {
     expect(Object.keys(info.providers)).toEqual(['openai', 'gemini', 'claude'])
     expect(info.providers.gemini).toEqual({ modelLight: 'gemini-3.5-flash-lite', modelHeavy: 'gemini-3.8-flash' })
     expect(info.provider).toBe('openai')
+  })
+
+  it('여러 키로 저장한 행은 예전 칸에 multi 가 들어가도 회사 목록을 제대로 보여 준다', async () => {
+    await saveKeysToAccount(KEYS, PW)
+    expect(server.rows.get('user-1').p_provider).toBe('multi')
+    const info = await getAccountKeyInfo()
+    expect(info.provider).toBe('openai')
+    expect(Object.keys(info.providers)).toEqual(['openai', 'gemini', 'claude'])
   })
 
   it('불러오면 회사별 키가 모두 돌아온다', async () => {

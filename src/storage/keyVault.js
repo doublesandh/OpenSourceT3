@@ -34,7 +34,7 @@ const MAX_PASSWORD_LENGTH = 256
 export const keyVaultOptions = { iterations: 600_000, minIterations: 600_000, maxIterations: 5_000_000 }
 
 const BUNDLE_VERSION = 2 // 잠그는 묶음 형식 버전 (예전 방식은 키 문자열 그대로)
-const MAX_BUNDLE_LENGTH = 4000 // 묶음 글자 수 상한 (DB 함수의 ciphertext 길이 제한 안에 들어가게)
+const MAX_BUNDLE_LENGTH = 4000 // 묶음 크기 상한(바이트) — DB 함수의 ciphertext 길이 제한 안에 들어가게
 
 /** 계정에 저장할 수 있는 회사 id (테스트 모드 제외), providers.json 순서 */
 const realProviderIds = () => listProviders().map((p) => p.id).filter((id) => id !== 'test')
@@ -135,7 +135,7 @@ export async function saveKeysToAccount(keys, password) {
   }
   if (!Object.keys(bundle).length) throw new AppError(ErrCode.INVALID_ARG, '저장할 API 키가 없습니다')
   const plain = JSON.stringify({ v: BUNDLE_VERSION, keys: bundle })
-  if (plain.length > MAX_BUNDLE_LENGTH) throw new AppError(ErrCode.INVALID_ARG, 'API 키가 너무 깁니다')
+  if (encoder.encode(plain).length > MAX_BUNDLE_LENGTH) throw new AppError(ErrCode.INVALID_ARG, 'API 키가 너무 깁니다')
   checkPassword(password)
   const salt = randomBytes(16)
   const iv = randomBytes(12)
