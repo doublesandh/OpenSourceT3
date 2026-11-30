@@ -2,6 +2,9 @@
  * keyVault.js — API 키를 "API 키 비밀번호"로 잠가서 계정에 저장하고 불러오기
  * [담당: 오승민]   규격은 docs/INTERFACE.md 6-1, DB 쪽은 supabase/schema.sql 의 user_keys 함수
  *
+ * 회사별 키(OpenAI·Gemini·Claude)를 { v: 2, keys: { 회사: 키 } } 묶음으로 만들어 한 번에 잠근다 (saveKeysToAccount).
+ * 예전 방식(회사 하나의 키 문자열을 그대로 잠근 값)도 계속 풀 수 있다.
+ *
  * 왜 이렇게 하나
  *   - API 키 원문을 DB에 넣으면 DB나 구글 계정이 털렸을 때 남이 내 돈으로 AI를 쓸 수 있다.
  *   - 그래서 브라우저 안에서 사용자 비밀번호로 잠근(암호화한) 값만 올린다. 원문 키·비밀번호·잠금 열쇠는 서버로 가지 않는다.
@@ -16,6 +19,7 @@
  */
 import { supabase } from '../common/auth.js'
 import { AppError, ErrCode } from '../common/errors.js'
+import { listProviders } from '../common/providers.js'
 import { getActiveUser } from './storage.js'
 
 export const MIN_PASSWORD_LENGTH = 8
@@ -28,6 +32,13 @@ const MAX_PASSWORD_LENGTH = 256
  *     (DB가 조작돼 반복 횟수를 1로 바꿔 보내면, 비밀번호를 빨리 알아낼 수 있는 값을 우리가 만들어 보내게 되기 때문)
  */
 export const keyVaultOptions = { iterations: 600_000, minIterations: 600_000, maxIterations: 5_000_000 }
+
+const BUNDLE_VERSION = 2 // 잠그는 묶음 형식 버전 (예전 방식은 키 문자열 그대로)
+const MAX_BUNDLE_LENGTH = 4000 // 묶음 글자 수 상한 (DB 함수의 ciphertext 길이 제한 안에 들어가게)
+
+/** 계정에 저장할 수 있는 회사 id (테스트 모드 제외), providers.json 순서 */
+const realProviderIds = () => listProviders().map((p) => p.id).filter((id) => id !== 'test')
+const isRealProvider = (id) => realProviderIds().includes(id)
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -70,24 +81,80 @@ async function rpc(name, args) {
 }
 
 /**
+ * DB가 준 회사·모델 이름 → { 회사: { modelLight, modelHeavy } } (providers.json 순서)
+ * providers 칸이 비어 있으면(예전에 회사 하나로 저장한 행) provider·model_* 칸으로 대신 만든다.
+ */
+function readProviderNames(d) {
+  const raw = d?.providers && typeof d.providers === 'object' && !Array.isArray(d.providers) ? d.providers : {}
+  const src = Object.keys(raw).length ? raw : d?.provider ? { [d.provider]: { model_light: d.model_light, model_heavy: d.model_heavy } } : {}
+  const out = {}
+  for (const id of realProviderIds()) {
+    if (!src[id]) continue
+    out[id] = { modelLight: String(src[id].model_light || ''), modelHeavy: String(src[id].model_heavy || '') }
+  }
+  return out
+}
+
+/**
  * 계정에 키가 저장돼 있는지 (키 자체는 주지 않음). 로그인 안 했거나 없으면 null.
- * @returns {Promise<null | {provider: string, modelLight: string, modelHeavy: string, updatedAt: number, lockedSeconds: number}>}
+ * provider·modelLight·modelHeavy 는 첫 회사 (예전 모양 호환)
+ * @returns {Promise<null | {providers: Record<string, {modelLight: string, modelHeavy: string}>, provider: string, modelLight: string, modelHeavy: string, updatedAt: number, lockedSeconds: number}>}
  */
 export async function getAccountKeyInfo() {
   if (!supabase || !getActiveUser()) return null
   const d = await rpc('get_user_key_info')
   if (!d) return null
+  const providers = readProviderNames(d)
+  const first = Object.keys(providers)[0]
   return {
-    provider: d.provider,
-    modelLight: d.model_light || '',
-    modelHeavy: d.model_heavy || '',
+    providers,
+    provider: first || d.provider || '',
+    modelLight: providers[first]?.modelLight || '',
+    modelHeavy: providers[first]?.modelHeavy || '',
     updatedAt: d.updated_at ? Date.parse(d.updated_at) : 0,
     lockedSeconds: d.locked_seconds || 0,
   }
 }
 
 /**
- * 잠가서 계정에 저장 (이미 있으면 덮어쓰고 틀린 횟수도 초기화)
+ * 여러 회사 키를 한 번에 잠가서 계정에 저장 (이미 있으면 덮어쓰고 틀린 횟수도 초기화)
+ * 키가 빈 회사, 모르는 회사, 테스트 모드는 빼고 저장한다.
+ * @param {Record<string, {apiKey: string, modelLight?: string, modelHeavy?: string}>} keys  { openai: {…}, gemini: {…} }
+ * @param {string} password  API 키 비밀번호 (8자 이상)
+ */
+export async function saveKeysToAccount(keys, password) {
+  const uid = requireLogin()
+  const bundle = {}
+  const names = {}
+  for (const id of realProviderIds()) {
+    const k = keys?.[id]
+    const apiKey = typeof k?.apiKey === 'string' ? k.apiKey.trim() : ''
+    if (!apiKey) continue
+    bundle[id] = apiKey
+    names[id] = { model_light: String(k.modelLight || ''), model_heavy: String(k.modelHeavy || '') }
+  }
+  if (!Object.keys(bundle).length) throw new AppError(ErrCode.INVALID_ARG, '저장할 API 키가 없습니다')
+  const plain = JSON.stringify({ v: BUNDLE_VERSION, keys: bundle })
+  if (plain.length > MAX_BUNDLE_LENGTH) throw new AppError(ErrCode.INVALID_ARG, 'API 키가 너무 깁니다')
+  checkPassword(password)
+  const salt = randomBytes(16)
+  const iv = randomBytes(12)
+  const iterations = keyVaultOptions.iterations
+  const { encKey, auth } = await deriveKeys(password, salt, iterations)
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(uid) }, encKey, encoder.encode(plain))
+  await rpc('save_user_keys', {
+    p_providers: names,
+    p_ciphertext: toB64(ciphertext),
+    p_iv: toB64(iv),
+    p_salt: toB64(salt),
+    p_iterations: iterations,
+    p_auth: auth,
+  })
+}
+
+/**
+ * 예전 방식: 회사 하나의 키를 잠가서 계정에 저장 (키 문자열을 그대로 잠금, DB 함수 save_user_key)
+ * 지금 화면은 saveKeysToAccount 를 쓴다. 이 함수는 예전 형식 유지(비밀번호 바꾸기)와 호환용으로 남겨 둔다.
  * @param {{provider: string, apiKey: string, modelLight?: string, modelHeavy?: string}} cfg
  * @param {string} password  API 키 비밀번호 (8자 이상)
  */
@@ -113,11 +180,28 @@ export async function saveKeyToAccount({ provider, apiKey, modelLight = '', mode
 }
 
 /**
- * 비밀번호로 풀어서 가져오기
- * @returns {Promise<{provider: string, apiKey: string, modelLight: string, modelHeavy: string}>}
- * @throws WRONG_PASSWORD (details.remaining) / LOCKED (details.retryAfter) / NOT_FOUND
+ * 푼 내용 → { 회사: 키 }. 예전 방식(키 문자열 그대로)이면 legacy: true
+ * @returns {{ keys: Record<string, string>, legacy: boolean }}
  */
-export async function unlockKeyFromAccount(password) {
+function readBundle(plain, fallbackProvider) {
+  if (plain.startsWith('{')) {
+    let obj = null
+    try {
+      obj = JSON.parse(plain)
+    } catch {
+      /* JSON이 아니면 아래에서 예전 방식으로 본다 */
+    }
+    if (obj?.v === BUNDLE_VERSION && obj.keys && typeof obj.keys === 'object') {
+      const keys = {}
+      for (const [id, key] of Object.entries(obj.keys)) if (isRealProvider(id) && typeof key === 'string' && key) keys[id] = key
+      return { keys, legacy: false }
+    }
+  }
+  return { keys: isRealProvider(fallbackProvider) ? { [fallbackProvider]: plain } : {}, legacy: true }
+}
+
+/** 비밀번호로 풀기 (안에서만 씀). 예전 방식인지도 같이 알려 준다 */
+async function unlock(password) {
   const uid = requireLogin()
   const info = await rpc('get_user_key_info')
   if (!info) throw new AppError(ErrCode.NOT_FOUND, '계정에 저장된 API 키가 없습니다')
@@ -135,28 +219,46 @@ export async function unlockKeyFromAccount(password) {
     if (r?.reason === 'locked') throw new AppError(ErrCode.LOCKED, '잠김', null, { retryAfter: r.retry_after })
     throw new AppError(ErrCode.NOT_FOUND, '계정에 저장된 API 키가 없습니다')
   }
-  let apiKey
+  let plain
   try {
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(r.iv), additionalData: encoder.encode(uid) }, encKey, fromB64(r.ciphertext))
-    apiKey = decoder.decode(plain)
+    plain = decoder.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(r.iv), additionalData: encoder.encode(uid) }, encKey, fromB64(r.ciphertext)))
   } catch (e) {
     // 확인용 값은 맞는데 안 풀리면 저장된 값이 깨졌거나 다른 계정 것 — 다시 저장해야 한다
     throw new AppError(ErrCode.PARSE, '저장된 키를 풀지 못했습니다. 키를 다시 저장해 주세요.', e)
   }
   // 회사·모델 이름은 잠긴 값과 같은 순간에 받은 것을 쓴다 (그사이 다른 기기에서 다시 저장했을 수 있음)
-  return {
-    provider: r.provider ?? info.provider,
-    apiKey,
-    modelLight: (r.model_light ?? info.model_light) || '',
-    modelHeavy: (r.model_heavy ?? info.model_heavy) || '',
+  const names = readProviderNames('provider' in r ? r : info)
+  const { keys, legacy } = readBundle(plain, r.provider ?? info.provider)
+  const providers = {}
+  for (const id of realProviderIds()) {
+    if (keys[id]) providers[id] = { apiKey: keys[id], modelLight: names[id]?.modelLight || '', modelHeavy: names[id]?.modelHeavy || '' }
   }
+  if (!Object.keys(providers).length) throw new AppError(ErrCode.PARSE, '저장된 키를 풀지 못했습니다. 키를 다시 저장해 주세요.')
+  return { providers, legacy }
 }
 
-/** 비밀번호 바꾸기: 예전 비밀번호로 풀고 새 비밀번호로 다시 잠근다 */
+/**
+ * 비밀번호로 풀어서 가져오기
+ * provider·apiKey·modelLight·modelHeavy 는 첫 회사 (예전 모양 호환)
+ * @returns {Promise<{providers: Record<string, {apiKey: string, modelLight: string, modelHeavy: string}>, provider: string, apiKey: string, modelLight: string, modelHeavy: string}>}
+ * @throws WRONG_PASSWORD (details.remaining) / LOCKED (details.retryAfter) / NOT_FOUND
+ */
+export async function unlockKeyFromAccount(password) {
+  const { providers } = await unlock(password)
+  const first = Object.keys(providers)[0]
+  return { providers, provider: first, ...providers[first] }
+}
+
+/**
+ * 비밀번호 바꾸기: 예전 비밀번호로 풀고 새 비밀번호로 다시 잠근다.
+ * 예전 방식으로 저장된 값은 예전 방식 그대로 다시 저장한다 (DB 함수를 아직 새로 만들지 않았어도 되게)
+ */
 export async function changeKeyPassword(oldPassword, newPassword) {
   checkPassword(newPassword)
-  const saved = await unlockKeyFromAccount(oldPassword)
-  await saveKeyToAccount(saved, newPassword)
+  const { providers, legacy } = await unlock(oldPassword)
+  const ids = Object.keys(providers)
+  if (legacy && ids.length === 1) await saveKeyToAccount({ provider: ids[0], ...providers[ids[0]] }, newPassword)
+  else await saveKeysToAccount(providers, newPassword)
 }
 
 /** 계정에서 키 지우기 (비밀번호를 잊었을 때) */
