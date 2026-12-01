@@ -6,10 +6,13 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { createPersonaFromSearch, createPersonaFromText, importPersonaJson } from '../../persona/persona.js'
 import { errorMessage, isAbortError } from '../../common/errors.js'
+import { configFor, setCurrentProvider } from '../../common/config.js'
 import { useApp } from '../AppContext.jsx'
 import { pickTextFile } from '../hooks.js'
 import { Page, PageHeader } from '../components/Layout.jsx'
 import { Icon } from '../components/Icons.jsx'
+import { ProviderSelect } from '../components/ProviderSelect.jsx'
+import { pickProvider } from '../providerChoice.js'
 
 const MODES = [
   { id: 'search', icon: 'search', title: '검색으로 만들기', desc: '이름과 작품명만 넣으면 AI가 웹에서 자료를 찾아 성격·말투·행동 원칙을 정리해요.' },
@@ -38,7 +41,10 @@ function Progress({ progress, onCancel }) {
 
 export function CreateScreen() {
   const nav = useNavigate()
-  const { configured, refreshData, toast, toastError } = useApp()
+  const { configured, settings, readyProviders, updateSettings, refreshData, toast, toastError } = useApp()
+  // 만들 때 쓸 회사: 고른 값 → 마지막에 쓴 회사 → 첫 회사 (키가 있는 회사 중에서)
+  const [picked, setPicked] = useState('')
+  const provider = pickProvider(readyProviders, picked, settings.current)
   const [mode, setMode] = useState(null)
   const [form, setForm] = useState({ name: '', source: '', keywords: '', text: '' })
   const [progress, setProgress] = useState(null)
@@ -72,7 +78,7 @@ export function CreateScreen() {
     abortRef.current = ctrl
     setProgress({ percent: 0, step: '준비 중' })
     try {
-      const common = { name: form.name, source: form.source, onProgress: setProgress, signal: ctrl.signal }
+      const common = { name: form.name, source: form.source, onProgress: setProgress, signal: ctrl.signal, config: configFor(provider, settings) }
       const rec =
         mode === 'search'
           ? await createPersonaFromSearch({ ...common, keywords: form.keywords })
@@ -139,6 +145,22 @@ export function CreateScreen() {
         <Progress progress={progress} onCancel={() => abortRef.current?.abort()} />
       ) : (
         <form onSubmit={run} className="space-y-4">
+          <div>
+            <ProviderSelect
+              label="사용할 AI"
+              tier="heavy"
+              value={provider}
+              onChange={(p) => {
+                setPicked(p)
+                updateSettings(() => setCurrentProvider(p)) // 다음에도 이 회사가 기본값
+              }}
+            />
+            {readyProviders.length > 0 && (
+              <p className="hint">
+                {mode === 'search' ? '이 회사의 고성능 모델과 웹 검색 도구로 자료를 찾고 인격을 추론해요.' : '이 회사의 고성능 모델로 설정 글을 정리해요.'}
+              </p>
+            )}
+          </div>
           <div>
             <label className="label" htmlFor="c-name">
               캐릭터 이름 <span className="text-red-500">*</span>

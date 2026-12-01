@@ -3,9 +3,16 @@
  * [담당: 곽수호]
  *
  * 화면에서는 const { config, user, toast, ... } = useApp() 으로 꺼내 쓴다.
+ *
+ * AI 연결 설정은 회사별(OpenAI·Gemini·Claude)이다.
+ *   settings        : 회사별 전체 설정 (common/config.js 의 Settings)
+ *   readyProviders  : 키를 넣어 바로 쓸 수 있는 회사 id 목록
+ *   config          : 지금 고른 회사의 설정 (예전 모양)
+ *   updateSettings(fn) : fn 안에서 config.js 함수로 저장한 뒤 화면 상태를 새로 읽는다
+ *     예) updateSettings(() => saveProviderConfig('gemini', { apiKey, modelLight }))
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { loadConfig, saveConfig, isConfigured } from '../common/config.js'
+import { saveConfig, loadSettings, configFor, configuredProviders, currentProvider } from '../common/config.js'
 import { getCurrentUser, onAuthChange, isCloudEnabled } from '../common/auth.js'
 import { errorMessage } from '../common/errors.js'
 import { setActiveUser, syncFromCloud, hasGuestData, copyGuestDataToAccount } from '../storage/storage.js'
@@ -28,7 +35,7 @@ function initialTheme() {
 }
 
 export function AppProvider({ children }) {
-  const [config, setConfigState] = useState(loadConfig)
+  const [settings, setSettings] = useState(loadSettings)
   const [theme, setTheme] = useState(initialTheme)
   const [user, setUser] = useState(null)
   const [ready, setReady] = useState(false) // 로그인 확인 + 샘플 준비가 끝났는지
@@ -47,10 +54,19 @@ export function AppProvider({ children }) {
 
   const toastError = useCallback((err) => toast(errorMessage(err), 'error'), [toast])
 
+  // 회사 하나 저장 (예전 방식) — 저장한 회사가 "지금 고른 회사"가 된다
   const setConfig = useCallback((cfg) => {
     saveConfig(cfg)
-    setConfigState(loadConfig())
+    setSettings(loadSettings())
   }, [])
+
+  const updateSettings = useCallback((fn) => {
+    fn?.()
+    setSettings(loadSettings())
+  }, [])
+
+  const readyProviders = useMemo(() => configuredProviders(settings), [settings])
+  const config = useMemo(() => configFor(currentProvider(settings) || settings.current, settings), [settings])
 
   // 테마: <html class="dark">
   useEffect(() => {
@@ -114,7 +130,10 @@ export function AppProvider({ children }) {
     () => ({
       config,
       setConfig,
-      configured: isConfigured(config),
+      settings,
+      updateSettings,
+      readyProviders,
+      configured: readyProviders.length > 0, // 하나라도 쓸 수 있으면 대화 가능
       theme,
       toggleTheme,
       user,
@@ -126,7 +145,7 @@ export function AppProvider({ children }) {
       toastError,
       migrateOpen: migrateAsk, // "계정으로 옮길까요?" 창이 떠 있는지 (다른 팝업이 겹치지 않게)
     }),
-    [config, setConfig, theme, toggleTheme, user, ready, dataVersion, refreshData, toast, toastError, migrateAsk],
+    [config, setConfig, settings, updateSettings, readyProviders, theme, toggleTheme, user, ready, dataVersion, refreshData, toast, toastError, migrateAsk],
   )
 
   return (
