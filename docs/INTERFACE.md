@@ -152,8 +152,9 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 /** Record (저장 기록) */
 { id, persona: 페르소나 JSON, origin: 'search'|'text'|'form'|'import'|'sample', sources: [{title, url}], generation?, createdAt, updatedAt }
 
-/** generation — AI로 만든 경우 어느 회사·모델이 했는지. 만들기는 2단계: 고성능 조사·추론(researchers) → 저비용 정리(structuredBy) */
-{ researchers: [{ provider, model, ok: boolean, error? }], structuredBy: { provider, model, fixedBy?: 'light'|'heavy' } }
+/** generation — AI로 만든 경우 어느 회사·모델이 했는지. 만들기는 2단계: 고성능 조사·추론(researchers) → 저비용 정리(structuredBy)
+ *  교차 검증으로 메모가 여러 개면 합치기는 고성능. error 는 오류 종류(ErrCode)만 저장 */
+{ researchers: [{ provider, model, ok: boolean, error?: ErrCode }], structuredBy: { provider, model, fixedBy?: 'light'|'heavy' } }
 
 /** onProgress 인자 */
 { percent: 0~100, step: '화면에 보여 줄 단계 이름' }
