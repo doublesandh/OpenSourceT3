@@ -137,10 +137,10 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 |---|---|---|
 | `listPersonas()` | `Promise<Record[]>` | 최근 바뀐 순 |
 | `getPersona(id)` | `Promise<Record \| null>` | |
-| `savePersona(persona, { id?, origin?, sources? })` | `Promise<Record>` | 형식이 틀리면 `INVALID_ARG` 던지고 저장 안 함. `id` 가 있으면 덮어쓰기 |
+| `savePersona(persona, { id?, origin?, sources?, generation? })` | `Promise<Record>` | 형식이 틀리면 `INVALID_ARG` 던지고 저장 안 함. `id` 가 있으면 덮어쓰기 (`generation` 은 그대로 유지) |
 | `deletePersona(id)` | `Promise<void>` | 대화 기록도 같이 삭제 |
-| `createPersonaFromSearch({ name, source?, keywords?, onProgress?, signal?, config? })` | `Promise<Record>` | 검색으로 만들기. `config` 는 쓸 회사 설정 (`configFor(id)`), 생략하면 지금 고른 회사 |
-| `createPersonaFromText({ name, source?, text, onProgress?, signal?, config? })` | `Promise<Record>` | 설정 글로 만들기 |
+| `createPersonaFromSearch({ name, source?, keywords?, onProgress?, signal?, config?, crossCheck? })` | `Promise<Record>` | 검색으로 만들기. `config` 는 쓸 회사 설정 (`configFor(id)`), 생략하면 지금 고른 회사. `crossCheck` 는 같이 조사할 다른 회사 설정 배열 (교차 검증) |
+| `createPersonaFromText({ name, source?, text, onProgress?, signal?, config?, crossCheck? })` | `Promise<Record>` | 설정 글로 만들기 |
 | `importPersonaJson(text)` / `exportPersonaJson(record)` | `Record` / `string` | 파일 가져오기·내보내기 |
 | `ensureSamples()` | `Promise<void>` | 처음 한 번 샘플(윤서) 넣기 |
 | `validatePersona(p)` | `{ ok, errors[], warnings[] }` | |
@@ -150,7 +150,10 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 
 ```js
 /** Record (저장 기록) */
-{ id, persona: 페르소나 JSON, origin: 'search'|'text'|'form'|'import'|'sample', sources: [{title, url}], createdAt, updatedAt }
+{ id, persona: 페르소나 JSON, origin: 'search'|'text'|'form'|'import'|'sample', sources: [{title, url}], generation?, createdAt, updatedAt }
+
+/** generation — AI로 만든 경우 어느 회사·모델이 했는지. 만들기는 2단계: 고성능 조사·추론(researchers) → 저비용 정리(structuredBy) */
+{ researchers: [{ provider, model, ok: boolean, error? }], structuredBy: { provider, model, fixedBy?: 'light'|'heavy' } }
 
 /** onProgress 인자 */
 { percent: 0~100, step: '화면에 보여 줄 단계 이름' }
