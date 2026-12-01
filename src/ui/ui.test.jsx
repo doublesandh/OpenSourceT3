@@ -165,4 +165,41 @@ describe('회사별 키', () => {
     expect(await screen.findByText(/캐릭터를 만들었어요/, {}, { timeout: 4000 })).toBeTruthy()
     expect(loadSettings().current).toBe('test') // 다음에도 이 회사가 기본값
   })
+
+  it('캐릭터 만들기에서 다른 회사로도 교차 검증하고, 캐릭터 화면에 만든 방법을 보여 준다', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-o', modelLight: 'gpt-light', modelHeavy: 'gpt-heavy' })
+    saveProviderConfig('claude', { apiKey: 'sk-ant', modelLight: 'claude-light', modelHeavy: 'claude-heavy' })
+    setTestMode(true)
+    const yunseo = (await import('../assets/personas/yunseo.json')).default
+    const res = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const fetchMock = vi.fn(async (url) => {
+      url = String(url)
+      if (url.endsWith('/responses')) return res({ output: [{ type: 'message', content: [{ type: 'output_text', text: '[성격] 다정함', annotations: [] }] }] })
+      if (url.includes('anthropic.com')) return res({ content: [{ type: 'text', text: '[성격] 다정함' }], stop_reason: 'end_turn' })
+      return res({ choices: [{ message: { content: JSON.stringify(yunseo) }, finish_reason: 'stop' }] })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt('/create')
+    fireEvent.click(await screen.findByText('검색으로 만들기'))
+    fireEvent.change(screen.getByLabelText('사용할 AI'), { target: { value: 'openai' } })
+    const cross = screen.getByLabelText(/Claude로도 따로 조사해서 교차 검증/) // 테스트 모드는 교차 검증에서 뺀다
+    fireEvent.click(cross)
+    fireEvent.change(screen.getByLabelText(/캐릭터 이름/), { target: { value: '하루' } })
+    fireEvent.click(screen.getAllByText('만들기').find((el) => el.closest('form')))
+    expect(await screen.findByText('만든 방법', {}, { timeout: 4000 })).toBeTruthy()
+    expect(screen.getByText('교차 검증')).toBeTruthy()
+    expect(screen.getByText(/Claude \(claude-heavy\)/)).toBeTruthy()
+    // 조사 줄과 정리 줄에 모두 ChatGPT 고성능 (교차 검증이면 합치기도 고성능)
+    expect(screen.getAllByText('ChatGPT (gpt-heavy)')).toHaveLength(2)
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('anthropic.com'))).toBe(true)
+  })
+
+  it('고른 회사 말고 다른 실제 회사가 없으면 교차 검증 칸이 없다', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-o', modelLight: 'gpt-light' })
+    setTestMode(true)
+    renderAt('/create')
+    fireEvent.click(await screen.findByText('설정 글로 만들기'))
+    expect(screen.getByLabelText('사용할 AI')).toBeTruthy()
+    expect(screen.queryByText(/교차 검증/)).toBeNull()
+  })
 })
