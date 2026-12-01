@@ -17,7 +17,9 @@
  * 여러 회사 교차 검증 (앙상블, 선택)
  *   crossCheck 로 다른 회사 설정을 넘기면 A 단계를 회사마다 동시에 돌리고,
  *   B 단계에서 메모들을 합친다: 여러 회사가 같이 찾은 특징은 신뢰도를 올리고, 서로 다르면 "불확실"로 남긴다.
+ *   합치기는 뜻이 같은지 판단하고 모순을 가려야 하는 "추론"이라 고성능 모델로 한다 (메모가 하나면 저비용).
  *   한 회사가 실패해도 나머지 회사 메모로 계속한다 (모두 실패하면 첫 오류).
+ *   주 회사가 키·한도·연결 문제로 실패했으면 정리도 못 하니, 조사에 성공한 회사가 대신 정리한다.
  *
  * TODO(손석현):
  *   [ ] 검색을 주제별로 여러 번 (설정 / 대사 / 행적) 나눠서 자료를 더 모으기
@@ -97,9 +99,11 @@ const MAPPING_RULES = `옮기는 규칙:
 const STRUCTURE_SYSTEM = `너는 형식 변환기다. 캐릭터 "특징 메모"를 아래 페르소나 JSON 형식으로 그대로 옮긴다.\n\n${SCHEMA_GUIDE}\n\n${MAPPING_RULES}`
 
 /** B 단계 (교차 검증): 여러 회사의 메모를 합쳐 JSON으로 */
-const MERGE_SYSTEM = `너는 형식 변환기다. 같은 캐릭터를 여러 조사자가 따로 조사한 "특징 메모"들을 하나로 합쳐 아래 페르소나 JSON 형식으로 옮긴다.
+const MERGE_SYSTEM = `너는 캐릭터 분석 검토자다. 같은 캐릭터를 여러 조사자가 따로 조사한 "특징 메모"들을 하나로 합쳐 아래 페르소나 JSON 형식으로 옮긴다.
 
 합치는 규칙:
+- 근거 번호는 조사자별로 붙어 있다 (R1-E1 은 조사자 1의 근거 1, R2-E1 은 조사자 2의 근거 1 — 서로 다른 근거).
+  합친 뒤 근거를 "E001", "E002" … 로 새로 매기고, 각 특성·행동 원칙의 evidence_ids 가 원래 가리키던 근거를 그대로 가리키게 바꾼다.
 - 같은 뜻의 근거·특성·행동 원칙은 하나로 합친다 (근거는 중복을 없애고 번호를 새로 매긴다).
 - 두 명 이상이 같이 찾은 특성·행동 원칙은 confidence 를 한 단계 올린다 (최대 "high").
 - 한 명만 찾은 특성은 confidence 를 "medium" 이하로 두고, 근거가 약하면 basis 를 "inferred" 로 둔다.
@@ -130,6 +134,14 @@ function finalize(p, { name, source }) {
   if (source) p.character.source = source
   if (!p.character.source) p.character.source = '알 수 없음'
   return p
+}
+
+/** 이 오류면 그 회사로는 다른 요청도 실패한다 (키·한도·연결·설정 문제) */
+const PROVIDER_DOWN = new Set([ErrCode.AUTH, ErrCode.QUOTA, ErrCode.NETWORK, ErrCode.NOT_CONFIGURED])
+
+/** 교차 검증 때 메모마다 근거 번호에 조사자 번호를 붙인다 (E1 → R2-E1). URL 안의 글자는 건드리지 않는다 */
+function prefixEvidenceIds(text, i) {
+  return String(text).replace(/(?<![\w/=?&.#-])E(\d+)\b/g, `R${i + 1}-E$1`)
 }
 
 /** 어느 회사·모델이 했는지 기록용 */
@@ -164,28 +176,36 @@ async function researchAll(configs, researchOne, { onProgress, signal }) {
   const researchers = results.map((r, i) => ({
     ...who(configs[i], 'heavy'),
     ok: r.status === 'fulfilled',
-    ...(r.status === 'rejected' ? { error: String(r.reason?.message || r.reason || '실패') } : {}),
+    // 서버가 준 오류 글은 저장하지 않는다 (키 일부 등이 섞여 있을 수 있음, 기록은 계정에도 동기화됨) → 오류 종류만
+    ...(r.status === 'rejected' ? { error: r.reason?.code || ErrCode.UNKNOWN } : {}),
   }))
-  return { notes: ok.map((r) => ({ provider: r.cfg.provider, ...r.value })), researchers }
+  // 정리할 회사: 주 회사. 단 주 회사가 키·한도·연결 문제로 실패했으면 조사에 성공한 첫 회사
+  const mainDown = results[0].status === 'rejected' && PROVIDER_DOWN.has(results[0].reason?.code)
+  const structurer = mainDown ? ok[0].cfg : configs[0]
+  return { notes: ok.map((r) => ({ provider: r.cfg.provider, ...r.value })), researchers, structurer }
 }
 
-/** B 단계: 메모 → JSON (저비용) → 형식 검사 → 고치기 (저비용 한 번, 그래도 안 되면 고성능 한 번) */
+/**
+ * B 단계: 메모 → JSON → 형식 검사 → 고치기 (저비용 한 번, 그래도 안 되면 고성능 한 번)
+ * 메모가 하나면 옮겨 적기라 저비용, 여러 개면 합치는 판단이 필요해서 고성능.
+ */
 async function structure({ notes, name, source, config, signal, onProgress }) {
   const meta = { name, source }
   const merging = notes.length > 1
   const system = merging ? MERGE_SYSTEM : STRUCTURE_SYSTEM
+  const tier = merging ? 'heavy' : 'light'
   const body = merging
-    ? notes.map((n, i) => `[조사자 ${i + 1}의 특징 메모]\n${n.notes}`).join('\n\n')
+    ? notes.map((n, i) => `[조사자 ${i + 1}의 특징 메모]\n${prefixEvidenceIds(n.notes, i)}`).join('\n\n')
     : `[특징 메모]\n${notes[0].notes}`
   const prompt = `캐릭터 이름: ${name}\n작품명: ${source || '(메모에서 확인)'}\n\n${body}\n\n위 메모를 페르소나 JSON으로 옮겨라.`
 
-  onProgress?.({ percent: 60, step: merging ? `조사 ${notes.length}곳 합쳐서 정리 중 (저비용 모델)` : '페르소나 형식으로 정리 중 (저비용 모델)' })
+  onProgress?.({ percent: 60, step: merging ? `조사 ${notes.length}곳 합쳐서 정리 중 (고성능 모델)` : '페르소나 형식으로 정리 중 (저비용 모델)' })
   let persona
   let fixedBy = null
   try {
-    persona = finalize(extractJson(await apiComplete({ system, prompt, tier: 'light', json: true, signal, meta, config })), meta)
+    persona = finalize(extractJson(await apiComplete({ system, prompt, tier, json: true, signal, meta, config })), meta)
   } catch (e) {
-    if (e?.code !== ErrCode.PARSE) throw e
+    if (e?.code !== ErrCode.PARSE || tier === 'heavy') throw e
     // 저비용 모델이 JSON 자체를 못 만들면 고성능으로 한 번 다시 정리
     onProgress?.({ percent: 70, step: '다시 정리 중 (고성능 모델)' })
     persona = finalize(extractJson(await apiComplete({ system, prompt, tier: 'heavy', json: true, signal, meta, config })), meta)
@@ -194,7 +214,7 @@ async function structure({ notes, name, source, config, signal, onProgress }) {
 
   onProgress?.({ percent: 85, step: '형식 검사 중' })
   let check = validatePersona(persona)
-  for (const tier of fixedBy === 'heavy' ? ['heavy'] : ['light', 'heavy']) {
+  for (const tier of fixedBy === 'heavy' || merging ? ['heavy'] : ['light', 'heavy']) {
     if (check.ok) break
     onProgress?.({ percent: tier === 'light' ? 88 : 92, step: tier === 'light' ? '형식 오류 고치는 중' : '형식 오류 고치는 중 (고성능 모델)' })
     const fixPrompt =
@@ -205,12 +225,13 @@ async function structure({ notes, name, source, config, signal, onProgress }) {
       check = validatePersona(persona)
       fixedBy = tier
     } catch (e) {
-      if (isAbortError(e) || tier === 'heavy') throw e
-      // 저비용이 JSON 자체를 못 내면 고성능으로 넘어간다
+      // 저비용이 JSON 자체를 못 낸 경우만 고성능으로 넘어간다 (키·한도 오류면 고성능도 실패하니 바로 알린다)
+      if (e?.code !== ErrCode.PARSE || tier === 'heavy') throw e
     }
   }
   if (!check.ok) throw new AppError(ErrCode.PARSE, `페르소나 형식 오류: ${check.errors.join(', ')}`)
-  return { persona, structuredBy: { ...who(config, fixedBy === 'heavy' ? 'heavy' : 'light'), ...(fixedBy ? { fixedBy } : {}) } }
+  const usedTier = merging || fixedBy === 'heavy' ? 'heavy' : 'light'
+  return { persona, structuredBy: { ...who(config, usedTier), ...(fixedBy ? { fixedBy } : {}) } }
 }
 
 /** 주 회사 + 교차 검증 회사 목록 (같은 회사는 한 번만) */
@@ -241,7 +262,8 @@ function mergeSources(notes) {
  * @typedef {object} GenerateResult
  * @property {object} persona
  * @property {Array<{title: string, url: string}>} sources
- * @property {{researchers: Array<{provider, model, ok, error?}>, structuredBy: {provider, model, fixedBy?}}} generation
+ * @property {{researchers: Array<{provider, model, ok, error?: string}>, structuredBy: {provider, model, fixedBy?}}} generation
+ *   error 는 오류 종류(ErrCode)만 — 서버가 준 오류 글은 저장하지 않는다
  *   어느 회사·모델이 조사하고 정리했는지 (화면에 보여 주기·비교용)
  */
 
@@ -254,6 +276,7 @@ function mergeSources(notes) {
  * @param {(p: {percent: number, step: string}) => void} [req.onProgress]
  * @param {AbortSignal} [req.signal]
  * @param {object} [req.config]       쓸 회사 설정 (common/config.js 의 configFor(회사)). 생략하면 지금 고른 회사. B 단계(정리)도 이 회사
+ *                                    (이 회사가 키·한도·연결 문제로 조사에 실패했으면 조사에 성공한 회사가 정리)
  * @param {object[]} [req.crossCheck] 같이 조사할 다른 회사 설정들 (교차 검증). 비우면 한 회사로만
  * @returns {Promise<GenerateResult>}
  */
@@ -265,7 +288,7 @@ export async function generateFromSearch({ name, source = '', keywords = '', onP
     `캐릭터: ${n}\n작품: ${source || '(모름 — 이름으로 찾아서 어떤 작품인지도 알려 줘)'}\n` +
     `추가 키워드: ${keywords || '없음'}\n\n이 캐릭터의 자료를 조사하고 특징 메모를 써 줘.`
 
-  const { notes, researchers } = await researchAll(
+  const { notes, researchers, structurer } = await researchAll(
     configs,
     async (cfg) => {
       const r = await apiSearch({ query, system: RESEARCH_SYSTEM, signal, config: cfg })
@@ -279,7 +302,7 @@ export async function generateFromSearch({ name, source = '', keywords = '', onP
     ...x,
     notes: x.sources?.length ? `${x.notes}\n\n[출처 목록]\n${x.sources.map((s, i) => `${i + 1}. ${s.title} — ${s.url}`).join('\n')}` : x.notes,
   }))
-  const { persona, structuredBy } = await structure({ notes: withSources, name: n, source, config: configs[0], signal, onProgress })
+  const { persona, structuredBy } = await structure({ notes: withSources, name: n, source, config: structurer, signal, onProgress })
   return { persona, sources, generation: { researchers, structuredBy } }
 }
 
@@ -302,11 +325,11 @@ export async function generateFromText({ name, source = '', text, onProgress, si
   const configs = configList(config, crossCheck)
   const prompt = `캐릭터 이름: ${n}\n작품명: ${src}\n\n[사용자가 쓴 설정 글 — 이 캐릭터의 공식 설정으로 취급한다]\n${t}\n\n위 설정 글로 특징 메모를 써라.`
 
-  const { notes, researchers } = await researchAll(
+  const { notes, researchers, structurer } = await researchAll(
     configs,
     async (cfg) => ({ notes: await apiComplete({ system: NOTES_SYSTEM, prompt, tier: 'heavy', signal, config: cfg, meta: { name: n, source: src } }), sources: [] }),
     { onProgress, signal },
   )
-  const { persona, structuredBy } = await structure({ notes, name: n, source: src, config: configs[0], signal, onProgress })
+  const { persona, structuredBy } = await structure({ notes, name: n, source: src, config: structurer, signal, onProgress })
   return { persona, sources: [], generation: { researchers, structuredBy } }
 }

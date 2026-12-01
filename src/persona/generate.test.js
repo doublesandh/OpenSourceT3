@@ -96,18 +96,23 @@ describe('2단계 생성', () => {
 })
 
 describe('여러 회사 교차 검증', () => {
-  it('회사마다 따로 조사하고, 주 회사의 저비용 모델이 메모들을 합친다', async () => {
+  it('회사마다 따로 조사하고, 주 회사의 고성능 모델이 메모들을 합친다 (근거 번호는 조사자별로 구분)', async () => {
     stubFetch((url) => {
-      if (url.endsWith('/responses')) return searchReply('[성격] 다정함')
-      if (url.includes('anthropic.com')) return json({ content: [{ type: 'text', text: '[성격] 다정함, 고집' }], stop_reason: 'end_turn' })
+      if (url.endsWith('/responses')) return searchReply('[근거] E1 | 설명 | 다정함\n[성격] 다정함 | 근거 E1')
+      if (url.includes('anthropic.com')) return json({ content: [{ type: 'text', text: '[근거] E1 | 설명 | 고집 https://x.com/?id=E7\n[성격] 고집 | 근거 E1' }], stop_reason: 'end_turn' })
       return chatReply(VALID)
     })
     const r = await generateFromSearch({ name: '윤서', config: OPENAI, crossCheck: [CLAUDE, OPENAI /* 같은 회사는 한 번만 */] })
-    const merge = calls.find((c) => c.body.model === 'gpt-light')
+    const merge = calls.find((c) => c.url.endsWith('/chat/completions'))
+    expect(merge.body.model).toBe('gpt-heavy') // 합치기는 판단이 필요해서 고성능
     expect(merge.body.messages[0].content).toContain('여러 조사자')
-    expect(merge.body.messages[1].content).toContain('[조사자 1의 특징 메모]')
-    expect(merge.body.messages[1].content).toContain('[조사자 2의 특징 메모]')
-    expect(merge.body.messages[1].content).toContain('고집')
+    const prompt = merge.body.messages[1].content
+    expect(prompt).toContain('[조사자 1의 특징 메모]')
+    expect(prompt).toContain('[조사자 2의 특징 메모]')
+    expect(prompt).toContain('[근거] R1-E1 | 설명 | 다정함')
+    expect(prompt).toContain('[성격] 고집 | 근거 R2-E1')
+    expect(prompt).toContain('https://x.com/?id=E7') // URL 안의 글자는 그대로
+    expect(r.generation.structuredBy).toEqual({ provider: 'openai', model: 'gpt-heavy' })
     expect(r.generation.researchers.map((x) => [x.provider, x.model, x.ok])).toEqual([
       ['openai', 'gpt-heavy', true],
       ['claude', 'claude-heavy', true],
@@ -121,21 +126,50 @@ describe('여러 회사 교차 검증', () => {
       return chatReply(VALID)
     })
     const r = await generateFromSearch({ name: '윤서', config: OPENAI, crossCheck: [CLAUDE] })
-    expect(r.generation.researchers[1]).toMatchObject({ provider: 'claude', ok: false })
-    expect(r.generation.researchers[1].error).toBeTruthy()
+    expect(r.generation.researchers[1]).toEqual({ provider: 'claude', model: 'claude-heavy', ok: false, error: 'AUTH' }) // 오류 종류만 (서버 글은 저장 안 함)
     // 메모가 하나만 남았으면 합치기 대신 그냥 정리
     expect(calls.find((c) => c.body.model === 'gpt-light').body.messages[0].content).not.toContain('여러 조사자')
   })
 
-  it('주 회사 조사가 실패해도 다른 회사 메모로 주 회사가 정리한다', async () => {
-    stubFetch((url) => {
-      if (url.endsWith('/responses')) return json({ error: { message: 'quota' } }, 429)
-      if (url.includes('anthropic.com')) return json({ content: [{ type: 'text', text: '[성격] 고집' }], stop_reason: 'end_turn' })
+  /** Claude: 검색(도구 있음)은 메모, 나머지는 JSON */
+  const claudeReply = (body, notes = '[성격] 고집') =>
+    json({ content: [{ type: 'text', text: body.tools ? notes : VALID }], stop_reason: 'end_turn' })
+
+  it('주 회사가 형식 문제 등으로 조사에 실패하면, 다른 회사 메모로 주 회사가 정리한다', async () => {
+    stubFetch((url, body) => {
+      if (url.endsWith('/responses')) return json({ output: [] }) // 빈 결과 (키 문제 아님)
+      if (url.includes('anthropic.com')) return claudeReply(body)
       return chatReply(VALID)
     })
     const r = await generateFromSearch({ name: '윤서', config: OPENAI, crossCheck: [CLAUDE] })
     expect(r.generation.researchers.map((x) => x.ok)).toEqual([false, true])
-    expect(r.generation.structuredBy.provider).toBe('openai')
+    expect(r.generation.structuredBy).toEqual({ provider: 'openai', model: 'gpt-light' })
+  })
+
+  it('주 회사가 키·한도 문제로 실패했으면 조사에 성공한 회사가 대신 정리한다 (낸 비용이 헛되지 않게)', async () => {
+    stubFetch((url, body) => {
+      if (url.includes('openai.com')) return json({ error: { message: 'quota' } }, 429)
+      return claudeReply(body)
+    })
+    const r = await generateFromSearch({ name: '윤서', config: OPENAI, crossCheck: [CLAUDE] })
+    expect(r.generation.researchers.map((x) => [x.provider, x.ok, x.error])).toEqual([
+      ['openai', false, 'QUOTA'],
+      ['claude', true, undefined],
+    ])
+    expect(r.generation.structuredBy).toEqual({ provider: 'claude', model: 'claude-light' })
+    expect(calls.filter((c) => c.url.includes('openai.com'))).toHaveLength(1) // 실패한 회사로 다시 보내지 않음
+  })
+
+  it('저비용으로 고치다가 키·한도 오류가 나면 고성능으로 넘어가지 않고 바로 알린다', async () => {
+    let n = 0
+    stubFetch((url, body) => {
+      if (url.endsWith('/responses')) return searchReply('메모')
+      n++
+      if (n === 1) return chatReply(INVALID) // 정리 결과가 형식 오류
+      return json({ error: { message: 'quota' } }, 429) // 고치기 요청에서 한도 초과
+    })
+    await expect(generateFromSearch({ name: '윤서', config: OPENAI })).rejects.toMatchObject({ code: 'QUOTA' })
+    expect(calls.map((c) => c.body.model)).toEqual(['gpt-heavy', 'gpt-light', 'gpt-light'])
   })
 
   it('모든 회사가 실패하면 첫 오류', async () => {
