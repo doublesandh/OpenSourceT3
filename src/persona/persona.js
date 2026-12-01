@@ -3,7 +3,8 @@
  * [담당: 손석현]   규격은 docs/INTERFACE.md, 형식은 docs/persona-schema.md
  *
  * 저장 기록 모양 (storage/personasStore)
- *   { id, persona, origin: 'search'|'form'|'text'|'import'|'sample', sources: [{title, url}], createdAt, updatedAt }
+ *   { id, persona, origin: 'search'|'form'|'text'|'import'|'sample', sources: [{title, url}], generation?, createdAt, updatedAt }
+ *   generation: AI로 만든 경우 어느 회사·모델이 조사하고 정리했는지 (generate.js 설명 참고)
  *
  * 사용하는 쪽: ui/ (목록·만들기·편집), api/ (대화할 때 설명문)
  */
@@ -31,18 +32,20 @@ export function getPersona(id) {
 /**
  * 저장 (새로 만들기 / 고치기). 형식이 틀리면 AppError(INVALID_ARG)를 던지고 저장하지 않는다.
  * @param {object} persona
- * @param {{id?: string, origin?: string, sources?: Array}} [opts]  id가 있으면 그 캐릭터를 덮어쓴다
+ * @param {{id?: string, origin?: string, sources?: Array, generation?: object}} [opts]  id가 있으면 그 캐릭터를 덮어쓴다
  * @returns {Promise<object>} 저장된 기록
  */
-export async function savePersona(persona, { id, origin = 'form', sources } = {}) {
+export async function savePersona(persona, { id, origin = 'form', sources, generation } = {}) {
   const check = validatePersona(persona)
   if (!check.ok) throw new AppError(ErrCode.INVALID_ARG, check.errors.join(', '))
   const prev = id ? await personasStore.get(id) : null
+  const gen = generation ?? prev?.generation
   return personasStore.put({
     id: id || newId('char'),
     persona,
     origin: prev?.origin || origin,
     sources: sources ?? prev?.sources ?? [],
+    ...(gen ? { generation: gen } : {}),
     createdAt: prev?.createdAt || Date.now(),
   })
 }
@@ -69,20 +72,23 @@ export async function importPersonaJson(text) {
   return savePersona(obj, { origin: 'import' })
 }
 
-/** 검색으로 만들기 + 저장 (generate.js 설명 참고). config 로 쓸 회사를 고른다 (생략하면 지금 고른 회사) */
-export async function createPersonaFromSearch({ name, source, keywords, onProgress, signal, config }) {
-  const { persona, sources } = await generateFromSearch({ name, source, keywords, onProgress, signal, config })
+/**
+ * 검색으로 만들기 + 저장 (generate.js 설명 참고)
+ * config 로 쓸 회사를 고른다 (생략하면 지금 고른 회사). crossCheck 로 다른 회사들도 같이 조사시켜 교차 검증한다.
+ */
+export async function createPersonaFromSearch({ name, source, keywords, onProgress, signal, config, crossCheck }) {
+  const { persona, sources, generation } = await generateFromSearch({ name, source, keywords, onProgress, signal, config, crossCheck })
   onProgress?.({ percent: 95, step: '저장 중' })
-  const rec = await savePersona(persona, { origin: 'search', sources })
+  const rec = await savePersona(persona, { origin: 'search', sources, generation })
   onProgress?.({ percent: 100, step: '완료' })
   return rec
 }
 
-/** 설정 글로 만들기 + 저장. config 로 쓸 회사를 고른다 */
-export async function createPersonaFromText({ name, source, text, onProgress, signal, config }) {
-  const { persona } = await generateFromText({ name, source, text, onProgress, signal, config })
+/** 설정 글로 만들기 + 저장. config 로 쓸 회사를, crossCheck 로 같이 추론할 회사들을 고른다 */
+export async function createPersonaFromText({ name, source, text, onProgress, signal, config, crossCheck }) {
+  const { persona, generation } = await generateFromText({ name, source, text, onProgress, signal, config, crossCheck })
   onProgress?.({ percent: 95, step: '저장 중' })
-  const rec = await savePersona(persona, { origin: 'text' })
+  const rec = await savePersona(persona, { origin: 'text', generation })
   onProgress?.({ percent: 100, step: '완료' })
   return rec
 }
