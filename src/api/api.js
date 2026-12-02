@@ -73,13 +73,14 @@ export function buildSystemPrompt({ characterPrompt, purpose }) {
  *
  * 내부에서 하는 일
  *   1. 페르소나를 불러와 캐릭터 설명문을 만든다 (baseline이면 이름만 넣은 단순 프롬프트)
- *   2. 이전 대화에서 최근 부분만 고른다
+ *   2. 이 대화방의 이전 대화에서 최근 부분만 고른다 (다른 대화방·목적의 대화는 섞지 않는다)
  *   3. 안전 지시문 + 캐릭터 설명 + 목적 지시문 + 대화 기록 + 입력으로 요청
  *   4. 목적의 tier로 모델을 골라 스트리밍으로 받는다
  *   5. 입력과 답변을 대화 기록에 저장한다 (중단돼도 받은 데까지 저장)
  *
  * @param {object} req
  * @param {string} req.personaId
+ * @param {string} [req.chatId]        대화방 id (memory 의 createChat). 생략하면 이 캐릭터의 가장 최근 대화방
  * @param {object|null} [req.purpose]  common/purposes.js 의 목적 (null이면 일반 대화)
  * @param {string} req.userText
  * @param {boolean} [req.baseline]     true면 비교용 단순 프롬프트 방식 (OOC 비교 검증용)
@@ -88,7 +89,7 @@ export function buildSystemPrompt({ characterPrompt, purpose }) {
  * @param {object} [req.config]        생략하면 저장된 설정
  * @returns {Promise<string>} 답변 전체
  */
-export async function apiChat({ personaId, purpose = null, userText, baseline = false, onChunk, signal, config }) {
+export async function apiChat({ personaId, chatId, purpose = null, userText, baseline = false, onChunk, signal, config }) {
   const text = String(userText || '').trim()
   if (!text) throw new AppError(ErrCode.INVALID_ARG, '메시지가 비어 있습니다')
   const { cfg, impl } = resolve(config)
@@ -99,7 +100,7 @@ export async function apiChat({ personaId, purpose = null, userText, baseline = 
   const characterPrompt = baseline ? buildBaselinePrompt(record.persona) : buildPersonaPrompt(record.persona, purpose, text)
   const system = buildSystemPrompt({ characterPrompt, purpose })
 
-  const history = recentMessages(await loadHistory(personaId)).map(({ role, content }) => ({ role, content }))
+  const history = recentMessages(await loadHistory(personaId, chatId)).map(({ role, content }) => ({ role, content }))
   const messages = [...history, { role: 'user', content: text }]
 
   let received = ''
@@ -120,18 +121,26 @@ export async function apiChat({ personaId, purpose = null, userText, baseline = 
       meta: { personaName: record.persona?.character?.name, purposeName: purpose?.name, baseline, historyCount: history.length },
     })
     const final = postProcess(reply)
-    await appendMessages(personaId, [
-      { role: 'user', content: text, purposeId },
-      { role: 'assistant', content: final, purposeId, ...answeredBy },
-    ])
+    await appendMessages(
+      personaId,
+      [
+        { role: 'user', content: text, purposeId },
+        { role: 'assistant', content: final, purposeId, ...answeredBy },
+      ],
+      chatId,
+    )
     return final
   } catch (e) {
     // 중단했거나 도중에 끊겼어도 사용자가 본 내용은 남긴다
     if (received) {
-      await appendMessages(personaId, [
-        { role: 'user', content: text, purposeId },
-        { role: 'assistant', content: `${received.trim()} …(중단됨)`, purposeId, ...answeredBy },
-      ]).catch(() => {})
+      await appendMessages(
+        personaId,
+        [
+          { role: 'user', content: text, purposeId },
+          { role: 'assistant', content: `${received.trim()} …(중단됨)`, purposeId, ...answeredBy },
+        ],
+        chatId,
+      ).catch(() => {})
     }
     throw e
   }

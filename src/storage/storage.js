@@ -9,7 +9,8 @@
  *
  * 저장하는 기록의 모양
  *   personas      : { id, persona(페르소나 JSON), origin, createdAt, updatedAt }
- *   conversations : { personaId, messages: [{ role, content, at, purposeId }], updatedAt }
+ *   conversations : { personaId, chats: [{ id, purposeId, title, messages: [{ role, content, at, purposeId }] }], updatedAt }
+ *                   (캐릭터 하나에 대화방 여러 개. 예전 모양 { personaId, messages } 는 memory.js 가 읽을 때 바꿔 준다)
  *
  * 사용하는 쪽: persona/ (personas), memory/ (conversations), ui/ (로그인·백업 메뉴)
  */
@@ -173,7 +174,8 @@ export async function importAll(backup) {
     }
   }
   for (const rec of backup.conversations || []) {
-    if (rec?.personaId && Array.isArray(rec.messages)) {
+    // 대화방이 있는 새 모양(chats)과 예전 모양(messages) 백업 모두 받는다
+    if (rec?.personaId && (Array.isArray(rec.chats) || Array.isArray(rec.messages))) {
       await conversationsStore.put(rec)
       n++
     }
