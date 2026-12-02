@@ -226,7 +226,8 @@ describe('대화방', () => {
     await send('안녕')
     expect(await screen.findByText(/테스트 모드라서/)).toBeTruthy()
     // 대화방 주소로 바뀐 뒤에도 대화 화면에 그대로 있어야 한다 (예전엔 "없는 대화방"으로 착각해 프로필로 튕김)
-    await new Promise((r) => setTimeout(r, 100))
+    await waitFor(async () => expect(await listChats('yunseo')).toHaveLength(1))
+    await waitFor(() => expect(screen.getByLabelText('이 대화방 지우기')).toBeTruthy()) // 대화방 주소로 바뀜
     expect(screen.queryByText('무엇을 할까요?')).toBeNull()
     expect(screen.getByText('안녕')).toBeTruthy()
     await send('또 안녕')
@@ -336,6 +337,67 @@ describe('대화방', () => {
     expect(await screen.findByText(/일상 대화 · 비교용 단순 프롬프트/)).toBeTruthy()
     await send('다시')
     expect(await screen.findByText(/비교용 단순 프롬프트 \/ 이전 대화 2개/)).toBeTruthy() // 보낼 때도 비교 방식
+  })
+
+  it('답이 오기 전에 실패하면 쓴 메시지를 입력칸에 돌려놓고, 빈 대화방을 남기지 않는다', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-bad', modelLight: 'gpt-light' })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: 'bad key' } }), { status: 401 })))
+    renderAt('/chat/yunseo?p=chat_daily')
+    expect(screen.queryByLabelText('이 대화방 지우기')).toBeNull() // 새 대화에는 지우기 버튼이 없다
+    await send('사라지면 안 되는 메시지')
+    await waitFor(() => expect(screen.getByLabelText('메시지').value).toBe('사라지면 안 되는 메시지'))
+    await waitFor(async () => expect(await listChats('yunseo')).toEqual([]))
+  })
+
+  it('같은 글을 두 번 보내서 두 번째가 실패해도 입력칸에 돌려놓는다', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-bad', modelLight: 'gpt-light' })
+    setTestMode(true)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: 'bad key' } }), { status: 401 })))
+    renderAt('/chat/yunseo?p=chat_daily')
+    fireEvent.change(await screen.findByLabelText('대화할 AI 회사'), { target: { value: 'test' } })
+    await send('안녕')
+    await screen.findByText(/테스트 모드라서/)
+    await waitFor(() => expect(screen.getByLabelText('이 대화방 지우기')).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('대화할 AI 회사'), { target: { value: 'openai' } })
+    await send('안녕') // 같은 글, 이번엔 키 오류
+    await waitFor(() => expect(screen.getByLabelText('메시지').value).toBe('안녕'))
+  })
+
+  it('AI 연결이 없으면 보내기 전에 알리고 입력을 지우지 않는다', async () => {
+    renderAt('/chat/yunseo?p=chat_daily')
+    fireEvent.change(await screen.findByLabelText('메시지'), { target: { value: '안녕' } })
+    fireEvent.click(screen.getByLabelText('보내기'))
+    expect(await screen.findByText(/설정에서 API 키와 모델을 먼저 입력해 주세요/)).toBeTruthy() // 알림
+    expect(screen.getByLabelText('메시지').value).toBe('안녕')
+    expect(await listChats('yunseo')).toEqual([])
+  })
+})
+
+describe('캐릭터 만들기 중단', () => {
+  it('만드는 도중 다른 메뉴로 가면 요청을 멈추고, 끝나도 캐릭터 화면으로 끌고 오지 않는다', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-o', modelLight: 'gpt-light', modelHeavy: 'gpt-heavy' })
+    let aborted = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (url, init) =>
+          new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              aborted = true
+              reject(new DOMException('aborted', 'AbortError'))
+            })
+          }),
+      ),
+    )
+    renderAt('/create')
+    fireEvent.click(await screen.findByText('설정 글로 만들기'))
+    fireEvent.change(screen.getByLabelText(/캐릭터 이름/), { target: { value: '하루' } })
+    fireEvent.change(screen.getByLabelText(/설정 글/), { target: { value: '조용하지만 친구를 위해서라면 앞장서는 고등학생 탐정.' } })
+    fireEvent.click(screen.getAllByText('만들기').find((el) => el.closest('form')))
+    expect(await screen.findByRole('status')).toBeTruthy() // 진행 표시
+    fireEvent.click(screen.getAllByText('홈')[0]) // 메뉴로 다른 화면
+    await waitFor(() => expect(aborted).toBe(true))
+    expect(await screen.findByText('윤서')).toBeTruthy() // 홈에 그대로
   })
 })
 

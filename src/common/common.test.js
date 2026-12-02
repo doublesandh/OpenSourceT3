@@ -112,11 +112,25 @@ describe('설정 저장', () => {
     expect(currentProvider()).toBe('') // 키 있는 실제 회사가 없으면 비움 (테스트 모드는 직접 골라야)
     expect(configuredProviders()).toEqual(['test'])
   })
-  it('다른 탭에 남은 예전 형식 키도 지금 고른 회사로 옮긴다', () => {
-    saveConfig({ provider: 'gemini', apiKey: '', modelLight: 'flash', rememberKey: false })
+  it('다른 탭에 남은 예전 형식 키는 예전 설정의 회사에만 붙이고, 어느 경우든 지운다', () => {
+    // 예전 형식(Gemini) → 자동 이전. 그 뒤 다른 탭이 예전 칸에 키를 남긴 상황
+    localStorage.setItem('ost3.config', JSON.stringify({ provider: 'gemini', modelLight: 'flash', rememberKey: false }))
+    loadConfig()
     sessionStorage.setItem('ost3.apiKey', 'left-over')
-    expect(loadConfig().apiKey).toBe('left-over')
+    expect(configFor('gemini').apiKey).toBe('left-over')
     expect(sessionStorage.getItem('ost3.apiKey')).toBeNull()
+    // 지금 고른 회사가 다른 회사여도 그 회사에는 붙이지 않는다
+    setCurrentProvider('claude')
+    clearApiKey('gemini')
+    saveProviderConfig('gemini', { apiKey: 'g-new', modelLight: 'flash' })
+    sessionStorage.setItem('ost3.apiKey', 'stale')
+    expect(configFor('claude').apiKey).toBe('')
+    expect(configFor('gemini').apiKey).toBe('g-new') // 이미 키가 있으면 덮지 않음
+    expect(sessionStorage.getItem('ost3.apiKey')).toBeNull() // 그래도 지운다
+    // 회사 하나만 지울 때도 남은 예전 키를 지운다 (지운 키가 되살아나지 않게)
+    sessionStorage.setItem('ost3.apiKey', 'stale2')
+    clearApiKey('gemini')
+    expect(configFor('gemini').apiKey).toBe('')
   })
   it('예전 형식(회사 하나) 설정은 자동으로 옮긴다', () => {
     localStorage.setItem('ost3.config', JSON.stringify({ provider: 'gemini', modelLight: 'flash', modelHeavy: 'pro', temperature: null, rememberKey: false }))

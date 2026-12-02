@@ -13,7 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { getPersona } from '../../persona/persona.js'
 import { getPurpose, CRISIS_NOTICE, CUSTOM_PURPOSE_ID } from '../../common/purposes.js'
-import { isAbortError } from '../../common/errors.js'
+import { AppError, ErrCode, isAbortError } from '../../common/errors.js'
 import { apiChat } from '../../api/api.js'
 import { configFor, setCurrentProvider } from '../../common/config.js'
 import { loadHistory, clearHistory, createChat, getChat, updateChat } from '../../memory/memory.js'
@@ -96,6 +96,7 @@ export function ChatScreen() {
   const [purposeOpen, setPurposeOpen] = useState(false) // 목적 바꾸기 창
   const [pendingPurpose, setPendingPurpose] = useState(null) // { pid, custom } "이어서 / 새 대화" 묻는 중
   const [renaming, setRenaming] = useState(null) // 이름 바꾸기 입력값 (null이면 창 닫힘)
+  const [announce, setAnnounce] = useState('') // 화면 읽기 프로그램에 답이 왔다고 알리기
   const abortRef = useRef(null)
   const bottomRef = useRef(null)
   const inputRef = useRef(null)
@@ -110,14 +111,22 @@ export function ChatScreen() {
     }
   }, [])
 
+  const shownKeyRef = useRef(null) // 지금 화면에 보이는 기록이 어느 대화방(주소) 것인지
   useEffect(() => {
-    if (!chatId) return setMessages([]) // 새 대화는 아직 기록이 없다
+    if (!chatId) {
+      // 새 대화는 아직 기록이 없다. 단 다른 주소에서 옮겨 왔을 때만 비운다
+      // (데이터 새로고침 때마다 비우면, 첫 메시지 뒤 대화방 주소로 바뀌는 순간 화면이 잠깐 비어 보임)
+      if (shownKeyRef.current !== chatKey) setMessages([])
+      shownKeyRef.current = chatKey
+      return
+    }
+    shownKeyRef.current = chatKey
     let alive = true // 늦게 끝난 이전 대화방 읽기가 지금 대화방을 덮어쓰지 않게
     loadHistory(id, chatId).then((h) => alive && setMessages(h), toastError)
     return () => {
       alive = false
     }
-  }, [id, chatId, toastError, dataVersion])
+  }, [id, chatId, chatKey, toastError, dataVersion])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ block: 'end' })
@@ -125,7 +134,13 @@ export function ChatScreen() {
 
   // 화면을 떠나거나 다른 대화방으로 옮기면 받던 답을 멈춘다
   // (대화방 id 만 바뀌면 같은 화면이 계속 쓰여서, 떠날 때만 멈추면 다른 대화방 위에 답이 계속 쌓인다)
-  useEffect(() => () => abortRef.current?.abort(), [chatKey])
+  useEffect(
+    () => () => {
+      abortRef.current?.abort()
+      setStreaming(null) // 옮긴 대화방에 이전 대화방의 답이 잠깐 보이지 않게
+    },
+    [chatKey],
+  )
 
   if (chatError)
     return (
@@ -149,6 +164,9 @@ export function ChatScreen() {
     e?.preventDefault()
     const text = input.trim()
     if (!text || busy || roomLoading) return
+    // AI 연결이 없으면 대화방을 만들거나 입력을 지우지 않고 바로 알린다
+    if (!provider) return toastError(new AppError(ErrCode.NOT_CONFIGURED, 'AI 연결 필요'))
+    const prevCount = chatId ? messages.length : 0 // 보내기 전 저장된 메시지 수 (내 메시지가 저장됐는지 볼 때)
     setInput('')
     setMessages((m) => [...m, { role: 'user', content: text, at: Date.now() }])
     setStreaming('')
@@ -167,7 +185,8 @@ export function ChatScreen() {
         baseline,
         signal: ctrl.signal,
         config: configFor(provider, settings), // 위에서 고른 회사로 보낸다
-        onChunk: (c) => setStreaming((s) => (s ?? '') + c),
+        // 다른 대화방으로 옮긴 뒤에 늦게 온 조각은 새 대화방 화면에 쓰지 않는다
+        onChunk: (c) => keyRef.current === startKey && setStreaming((s) => (s ?? '') + c),
       })
     } catch (err) {
       if (!isAbortError(err)) toastError(err)
@@ -177,10 +196,16 @@ export function ChatScreen() {
       const created = cid && cid !== chatId
       // 새로 만든 대화방에 아무것도 저장되지 않았으면(바로 멈춤·오류) 지운다 → 목록에 안 보이는 빈 대화방이 남지 않게
       if (created && saved.length === 0) await clearHistory(id, cid).catch(() => {})
-      if (mountedRef.current) setStreaming(null)
-      // 그사이 화면을 떠났거나 다른 대화방으로 옮겼으면 기록·주소를 건드리지 않는다 (사용자를 다시 끌고 오지 않게)
+      // 그사이 화면을 떠났거나 다른 대화방으로 옮겼으면 기록·주소·받는 중 표시를 건드리지 않는다
+      // (사용자를 다시 끌고 오지 않게, 새 대화방에서 받고 있는 답을 지우지 않게 — 옮길 때 이미 정리됨)
       if (mountedRef.current && keyRef.current === startKey) {
+        setStreaming(null)
         setMessages(saved)
+        // 답이 오기 전에 실패해서 내 메시지가 저장되지 않았으면 입력칸에 돌려놓는다 (쓴 글이 사라지지 않게)
+        const sentSaved = saved.length > prevCount
+        if (!sentSaved) setInput((cur) => cur || text)
+        const reply = saved.at(-1)
+        if (sentSaved && reply?.role === 'assistant') setAnnounce(`${name}의 답: ${reply.content.slice(0, 200)}`)
         // 답을 다 받은 뒤에 대화방 주소로 바꾼다 (받는 도중에 바꾸면 화면이 기록을 다시 읽어 입력이 잠깐 사라짐)
         if (created && saved.length) nav(chatRoomUrl(id, cid), { replace: true })
         inputRef.current?.focus()
@@ -265,7 +290,10 @@ export function ChatScreen() {
         <Link to={`/characters/${id}`} className="icon-btn" aria-label="뒤로">
           <Icon name="back" />
         </Link>
-        <Avatar name={name} size="sm" />
+        {/* 휴대폰에서는 아바타를 숨겨 이름·목적 자리를 확보한다 (버튼이 많아서) */}
+        <span className="hidden sm:block">
+          <Avatar name={name} size="sm" />
+        </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-bold leading-tight">
             {name}
@@ -293,9 +321,11 @@ export function ChatScreen() {
             <Icon name="pen" />
           </button>
         )}
-        <button className="icon-btn" onClick={() => setConfirmClear(true)} aria-label="이 대화방 지우기" title="이 대화방 지우기" disabled={busy || !chatId}>
-          <Icon name="trash" />
-        </button>
+        {chatId && (
+          <button className="icon-btn" onClick={() => setConfirmClear(true)} aria-label="이 대화방 지우기" title="이 대화방 지우기" disabled={busy}>
+            <Icon name="trash" />
+          </button>
+        )}
       </header>
 
       <div className="flex-1 overflow-y-auto">
@@ -331,6 +361,9 @@ export function ChatScreen() {
             </Bubble>
           )}
           <div ref={bottomRef} />
+          <p className="sr-only" aria-live="polite">
+            {announce}
+          </p>
         </div>
       </div>
 

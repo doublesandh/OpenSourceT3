@@ -17,8 +17,6 @@ import { PurposePicker } from '../components/PurposePicker.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
 import { chatUrl, chatRoomUrl, chatTitle, purposeOfChat } from '../chatLinks.js'
 
-export { chatUrl } // 예전에 여기서 가져가던 코드를 위해
-
 /** 이 캐릭터와 나눈 대화방 목록 (눌러서 이어서 하기) */
 function ChatRooms({ id }) {
   const { dataVersion } = useApp()
@@ -167,6 +165,8 @@ export function CharacterScreen() {
                   {providerLabel(r.provider)}
                   {r.model ? ` (${r.model})` : ''}
                   {r.ok ? '' : ' 실패'}
+                  {/* 실패 이유: 마우스를 올리면 title 로, 화면 읽기 프로그램에는 글로 */}
+                  {!r.ok && <span className="sr-only"> ({errorMessage(new AppError(r.error || 'UNKNOWN', ''))})</span>}
                 </span>
               ))}
               {rec.generation.researchers.filter((r) => r.ok).length > 1 && <span className="ml-1 text-xs text-emerald-700 dark:text-emerald-400">교차 검증</span>}

@@ -6,6 +6,7 @@
  * 앱은 "로그인 없이 브라우저에만 저장" 모드로 그대로 동작한다.
  * (anon key는 공개돼도 되는 키다. 데이터 보호는 supabase/schema.sql 의 RLS 규칙이 맡는다.)
  */
+import { AppError, ErrCode } from './errors.js'
 import { createClient } from '@supabase/supabase-js'
 
 const url = import.meta.env?.VITE_SUPABASE_URL
@@ -20,12 +21,13 @@ export function isCloudEnabled() {
 
 /** 구글 로그인 페이지로 이동. 로그인 후 이 사이트로 돌아온다. */
 export async function signInWithGoogle() {
-  if (!supabase) throw new Error('로그인 기능이 설정되지 않았습니다.')
+  if (!supabase) throw new AppError(ErrCode.NOT_CONFIGURED, '로그인 기능이 설정되지 않았습니다.')
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: { redirectTo: window.location.origin },
   })
-  if (error) throw error
+  // 화면이 errorMessage() 로 알맞은 안내를 보여 줄 수 있게 AppError 로 바꿔 던진다
+  if (error) throw new AppError(ErrCode.AUTH, error.message || '로그인 실패', error)
 }
 
 export async function signOut() {

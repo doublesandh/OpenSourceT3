@@ -2,17 +2,16 @@
  * AppContext.jsx — 앱 전체가 함께 쓰는 상태 (설정, 로그인, 테마, 알림)
  * [담당: 곽수호]
  *
- * 화면에서는 const { config, user, toast, ... } = useApp() 으로 꺼내 쓴다.
+ * 화면에서는 const { settings, user, toast, ... } = useApp() 으로 꺼내 쓴다.
  *
  * AI 연결 설정은 회사별(OpenAI·Gemini·Claude)이다.
  *   settings        : 회사별 전체 설정 (common/config.js 의 Settings)
  *   readyProviders  : 키를 넣어 바로 쓸 수 있는 회사 id 목록
- *   config          : 지금 고른 회사의 설정 (예전 모양)
  *   updateSettings(fn) : fn 안에서 config.js 함수로 저장한 뒤 화면 상태를 새로 읽는다
  *     예) updateSettings(() => saveProviderConfig('gemini', { apiKey, modelLight }))
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { saveConfig, loadSettings, configFor, configuredProviders, currentProvider } from '../common/config.js'
+import { loadSettings, configuredProviders } from '../common/config.js'
 import { getCurrentUser, onAuthChange, isCloudEnabled } from '../common/auth.js'
 import { errorMessage } from '../common/errors.js'
 import { setActiveUser, syncFromCloud, hasGuestData, copyGuestDataToAccount } from '../storage/storage.js'
@@ -54,19 +53,12 @@ export function AppProvider({ children }) {
 
   const toastError = useCallback((err) => toast(errorMessage(err), 'error'), [toast])
 
-  // 회사 하나 저장 (예전 방식) — 저장한 회사가 "지금 고른 회사"가 된다
-  const setConfig = useCallback((cfg) => {
-    saveConfig(cfg)
-    setSettings(loadSettings())
-  }, [])
-
   const updateSettings = useCallback((fn) => {
     fn?.()
     setSettings(loadSettings())
   }, [])
 
   const readyProviders = useMemo(() => configuredProviders(settings), [settings])
-  const config = useMemo(() => configFor(currentProvider(settings) || settings.current, settings), [settings])
 
   // 테마: <html class="dark">
   useEffect(() => {
@@ -128,8 +120,6 @@ export function AppProvider({ children }) {
 
   const value = useMemo(
     () => ({
-      config,
-      setConfig,
       settings,
       updateSettings,
       readyProviders,
@@ -145,7 +135,7 @@ export function AppProvider({ children }) {
       toastError,
       migrateOpen: migrateAsk, // "계정으로 옮길까요?" 창이 떠 있는지 (다른 팝업이 겹치지 않게)
     }),
-    [config, setConfig, settings, updateSettings, readyProviders, theme, toggleTheme, user, ready, dataVersion, refreshData, toast, toastError, migrateAsk],
+    [settings, updateSettings, readyProviders, theme, toggleTheme, user, ready, dataVersion, refreshData, toast, toastError, migrateAsk],
   )
 
   return (

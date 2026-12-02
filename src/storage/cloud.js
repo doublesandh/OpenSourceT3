@@ -29,6 +29,14 @@ export const cloud = {
     return (data || []).map((row) => row.data)
   },
 
+  /** 기록 하나 (없으면 null) — 올리기 전에 계정 쪽 내용과 합칠 때 */
+  async get(store, key) {
+    const t = TABLES[store]
+    const { data, error } = await supabase.from(t.table).select('data').eq(t.column, key).maybeSingle()
+    check(error, '읽기')
+    return data?.data ?? null
+  },
+
   async put(store, record) {
     const t = TABLES[store]
     const row = { [t.column]: record[t.key], data: record, updated_at: new Date(record.updatedAt || Date.now()).toISOString() }

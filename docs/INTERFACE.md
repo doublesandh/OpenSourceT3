@@ -23,14 +23,16 @@
         ├─ 안전 지시문 + 설명문 + 목적 지시문 + 대화 + 입력 → AI 회사 (목적 tier로 모델 선택, 스트리밍)
         └─ memory.appendMessages()        입력·답변 저장
 
-[ui] 캐릭터 만들기(검색)
-   └─ persona.createPersonaFromSearch({ name, source, keywords, onProgress })
-        ├─ api.apiSearch()      웹 검색 + 정리 (고성능 모델)
-        ├─ api.apiComplete()    인격 추론 → JSON (고성능 모델)
-        ├─ validatePersona()    형식 검사 (틀리면 한 번 고치기)
-        └─ savePersona()        → storage.personasStore
+[ui] 캐릭터 만들기(검색) — 2단계
+   └─ persona.createPersonaFromSearch({ name, source, keywords, onProgress, config, crossCheck })
+        ├─ A. api.apiSearch()     웹 검색 + 근거 신뢰도 + 인격 추론 → 짧은 "특징 메모" (고성능)
+        │     crossCheck 가 있으면 다른 회사들도 동시에 A 단계 (교차 검증)
+        ├─ B. api.apiComplete()   메모 → 페르소나 JSON (저비용, 메모 여러 개를 합칠 때는 고성능)
+        ├─ validatePersona()      형식 검사 (저비용으로 한 번, 그래도 틀리면 고성능으로 한 번 고치기)
+        └─ savePersona()          → storage.personasStore (generation: 어느 회사·모델이 했는지)
 
 storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인했으면 Supabase에도 올린다.
+대화 기록은 계정에 올릴 때·동기화할 때 대화방 단위로 합친다 (storage.mergeConversations).
 ```
 
 ## 3. common/ — 공통
@@ -119,6 +121,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | `syncFromCloud()` → `{ down, up }` | 계정 ↔ 이 기기 맞추기 (`updatedAt` 최신 우선) |
 | `hasGuestData()`, `copyGuestDataToAccount()` | 로그인 전 데이터를 계정으로 옮기기 |
 | `exportAll()`, `importAll(backup)` | 백업 파일 |
+| `mergeConversations(a, b)`, `chatsOfRecord(rec)`, `LEGACY_CHAT_ID` | 대화 기록을 대화방 단위로 합치기(지운 대화방 기록 반영) / 기록 → 대화방 목록 (예전 모양 포함). 동기화·게스트 옮기기·백업 불러오기에 씀 |
 | `clearLocalData()`, `deleteAccountData()` | 삭제 |
 
 `personasStore` 는 persona 모듈만, `conversationsStore` 는 memory 모듈만 직접 쓴다. 화면은 persona·memory 함수를 쓴다.
@@ -178,7 +181,8 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | `/` | 홈 (내 캐릭터) |
 | `/setup` | AI 연결 |
 | `/create`, `/create/form` | 새 캐릭터 만들기, 직접 입력 |
-| `/characters/:id`, `/characters/:id/edit` | 프로필 + 목적 선택, 수정 |
-| `/chat/:id?p=목적ID[&c=기타 글][&b=1]` | 대화 (`b=1` 은 비교용 단순 프롬프트) |
+| `/characters/:id`, `/characters/:id/edit` | 프로필 + 이어서 대화하기(대화방 목록) + 목적 선택(새 대화방), 수정 |
+| `/chat/:id?p=목적ID[&c=기타 글][&b=1]` | 새 대화 (`b=1` 은 비교용 단순 프롬프트). 첫 메시지 때 대화방을 만들고 아래 주소로 바뀜 |
+| `/chat/:id/:chatId` | 대화방 (목적·이름·비교 모드는 대화방이 기억) |
 | `/chats` | 대화 목록 |
 | `/settings`, `/privacy` | 설정, 개인정보 처리방침 |

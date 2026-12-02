@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { apiChat, apiComplete, apiSearch, apiListModels, buildSystemPrompt, SAFETY_PROMPT } from './api.js'
 import { normalizeMessages } from './providers/anthropic.js'
-import { readSSE } from './http.js'
+import { readSSE, requestJson } from './http.js'
 import { saveConfig } from '../common/config.js'
 import { savePersona } from '../persona/persona.js'
 import { loadHistory, createChat } from '../memory/memory.js'
@@ -41,6 +41,25 @@ describe('스트리밍 읽기', () => {
       { event: 'message', data: '2' },
       { event: 'message', data: 'last' },
     ])
+  })
+})
+
+describe('응답 읽기', () => {
+  it('본문을 받는 도중 멈추면 PARSE 가 아니라 CANCELLED', async () => {
+    const ctrl = new AbortController()
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        ctrl.abort()
+        throw new DOMException('aborted', 'AbortError')
+      },
+    }))
+    await expect(requestJson('https://example.com', { signal: ctrl.signal })).rejects.toMatchObject({ code: 'CANCELLED' })
+  })
+  it('진짜 형식 오류는 PARSE', async () => {
+    vi.stubGlobal('fetch', async () => new Response('not json', { status: 200 }))
+    await expect(requestJson('https://example.com', {})).rejects.toMatchObject({ code: 'PARSE' })
   })
 })
 
@@ -129,6 +148,13 @@ describe('OpenAI 호환 (OpenAI·Gemini)', () => {
     expect(sent.join('\n')).not.toContain('일상 이야기') // 다른 대화방 기록은 섞지 않는다
     expect((await loadHistory(personaId, a.chatId)).map((m) => m.content)).toEqual(['일상 이야기', '답'])
     expect((await loadHistory(personaId, b.chatId)).map((m) => m.content)).toEqual(['연애 이야기', '답'])
+  })
+  it('지워진 대화방이면 AI를 부르기 전에 NOT_FOUND (요금만 나가고 답을 버리지 않게)', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const config = { provider: 'openai', apiKey: 'k', modelLight: 'm', modelHeavy: '', temperature: null, rememberKey: true }
+    await expect(apiChat({ personaId, chatId: 'chat_gone', userText: '안녕', config })).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
   it('config 로 다른 회사를 고르면 그 회사로 보내고 그 회사로 기록', async () => {
     const fetchMock = vi.fn(async () => sseResponse(['data: {"choices":[{"delta":{"content":"g"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']))
