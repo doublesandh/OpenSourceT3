@@ -16,10 +16,10 @@
 
 ```
 [ui] 캐릭터 선택 → 목적 선택 → 메시지 입력
-   └─ api.apiChat({ personaId, purpose, userText, onChunk })
+   └─ api.apiChat({ personaId, chatId, purpose, userText, onChunk })
         ├─ persona.getPersona()           캐릭터 불러오기
         ├─ persona.buildPersonaPrompt()   필요한 부분만 고른 설명문 (baseline이면 buildBaselinePrompt)
-        ├─ memory.loadHistory() → recentMessages()   최근 대화
+        ├─ memory.loadHistory(personaId, chatId) → recentMessages()   이 대화방의 최근 대화
         ├─ 안전 지시문 + 설명문 + 목적 지시문 + 대화 + 입력 → AI 회사 (목적 tier로 모델 선택, 스트리밍)
         └─ memory.appendMessages()        입력·답변 저장
 
@@ -67,7 +67,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 
 | 함수 | 반환 | 설명 |
 |---|---|---|
-| `apiChat({ personaId, purpose?, userText, baseline?, onChunk?, signal?, config? })` | `Promise<string>` 답변 전체 | 대화 한 턴. 위 흐름 참고. 중단돼도 받은 데까지 기록 |
+| `apiChat({ personaId, chatId?, purpose?, userText, baseline?, onChunk?, signal?, config? })` | `Promise<string>` 답변 전체 | 대화 한 턴. 위 흐름 참고. `chatId` 대화방의 기록만 쓰고 거기에 저장 (생략하면 가장 최근 대화방). 중단돼도 받은 데까지 기록 |
 | `apiComplete({ system?, prompt, tier='heavy', json=false, signal?, config?, meta? })` | `Promise<string>` | 범용 호출 (페르소나 엔진용). `json` 이면 JSON 객체로 답하게 요청 |
 | `apiSearch({ query, system?, signal?, config? })` | `Promise<{ text, sources: [{title, url}] }>` | AI 회사 내장 웹 검색 (고성능 모델) |
 | `apiListModels(config?)` | `Promise<string[]>` | 이 키로 쓸 수 있는 모델 (요금 없음) |
@@ -86,19 +86,28 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 
 ## 5. memory/ — 오승민
 
+한 캐릭터와 **대화방**을 여러 개 둘 수 있다 (목적별로 따로). `chatId` 를 생략하면 가장 최근 대화방.
+
 | 함수 | 반환 | 설명 |
 |---|---|---|
-| `loadHistory(personaId)` | `Promise<Message[]>` | 없으면 `[]` |
-| `appendMessages(personaId, messages)` | `Promise<void>` | `user` / `assistant` 만 저장 |
-| `clearHistory(personaId)` | `Promise<void>` | |
+| `createChat(personaId, { purposeId?, title?, baseline? })` | `Promise<ChatSummary>` | 새 대화방. `baseline` 이면 비교용 단순 프롬프트 대화방 |
+| `listChats(personaId)` | `Promise<ChatSummary[]>` | 이 캐릭터의 대화방 (최근 순, 빈 대화방 포함) |
+| `getChat(personaId, chatId)` | `Promise<ChatSummary \| null>` | |
+| `updateChat(personaId, chatId, { purposeId?, title? })` | `Promise<ChatSummary>` | 목적을 바꿔 이어 할 때, 이름 바꾸기. 없으면 `NOT_FOUND` |
+| `loadHistory(personaId, chatId?)` | `Promise<Message[]>` | 없으면 `[]` |
+| `appendMessages(personaId, messages, chatId?)` | `Promise<void>` | `user` / `assistant` 만 저장. 없는 `chatId` 면 `NOT_FOUND`, 대화방이 하나도 없고 `chatId` 를 생략하면 새로 만듦 |
+| `clearHistory(personaId, chatId?)` | `Promise<void>` | `chatId` 면 그 대화방만, 생략하면 이 캐릭터의 대화방 전부 (캐릭터 삭제 때) |
 | `recentMessages(history, n=20)` | `Message[]` | LLM에 보낼 최근 부분 |
-| `listConversations()` | `Promise<[{ personaId, last, count, updatedAt }]>` | 대화 목록 화면용 (최근 순) |
+| `listConversations()` | `Promise<ChatSummary[]>` | 대화 목록 화면용: 모든 캐릭터의 대화방 (메시지 있는 것만, 최근 순) |
 | `RECENT_MESSAGES` | `20` | |
 
 ```js
 /** Message */
 { role: 'user'|'assistant', content, at: 밀리초, purposeId: string|null, provider?: 회사 id, model?: 모델 이름 }
 // provider·model 은 AI 답변(assistant)에만 붙는다. 어느 회사·모델이 답했는지 (회사별 일관성 비교용)
+
+/** ChatSummary — 대화방 요약 (화면용) */
+{ personaId, chatId, purposeId: string|null, title: string, baseline: boolean, last: Message|null, count, createdAt, updatedAt }
 ```
 
 ## 6. storage/ — 오승민
