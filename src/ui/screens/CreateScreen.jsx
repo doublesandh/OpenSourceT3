@@ -12,7 +12,7 @@ import { pickTextFile } from '../hooks.js'
 import { Page, PageHeader } from '../components/Layout.jsx'
 import { Icon } from '../components/Icons.jsx'
 import { ProviderSelect } from '../components/ProviderSelect.jsx'
-import { pickProvider } from '../providerChoice.js'
+import { pickProvider, providerLabel } from '../providerChoice.js'
 
 const MODES = [
   { id: 'search', icon: 'search', title: '검색으로 만들기', desc: '이름과 작품명만 넣으면 AI가 웹에서 자료를 찾아 성격·말투·행동 원칙을 정리해요.' },
@@ -45,6 +45,10 @@ export function CreateScreen() {
   // 만들 때 쓸 회사: 고른 값 → 마지막에 쓴 회사 → 첫 회사 (키가 있는 회사 중에서)
   const [picked, setPicked] = useState('')
   const provider = pickProvider(readyProviders, picked, settings.current)
+  // 교차 검증: 키를 넣은 다른 실제 회사들도 같이 조사 (테스트 모드는 빼고)
+  const others = provider === 'test' ? [] : readyProviders.filter((p) => p !== provider && p !== 'test')
+  const [crossOn, setCrossOn] = useState(false)
+  const crossCheck = crossOn && others.length > 0
   const [mode, setMode] = useState(null)
   const [form, setForm] = useState({ name: '', source: '', keywords: '', text: '' })
   const [progress, setProgress] = useState(null)
@@ -78,13 +82,26 @@ export function CreateScreen() {
     abortRef.current = ctrl
     setProgress({ percent: 0, step: '준비 중' })
     try {
-      const common = { name: form.name, source: form.source, onProgress: setProgress, signal: ctrl.signal, config: configFor(provider, settings) }
+      const common = {
+        name: form.name,
+        source: form.source,
+        onProgress: setProgress,
+        signal: ctrl.signal,
+        config: configFor(provider, settings),
+        crossCheck: crossCheck ? others.map((p) => configFor(p, settings)) : undefined,
+      }
       const rec =
         mode === 'search'
           ? await createPersonaFromSearch({ ...common, keywords: form.keywords })
           : await createPersonaFromText({ ...common, text: form.text })
       refreshData()
-      toast(`'${rec.persona.character.name}' 캐릭터를 만들었어요.`)
+      // 교차 검증에서 일부 회사가 실패했으면 알려 준다 (나머지 회사 결과로 만들어졌음)
+      const failed = (rec.generation?.researchers || []).filter((r) => !r.ok).map((r) => providerLabel(r.provider))
+      toast(
+        failed.length
+          ? `'${rec.persona.character.name}' 캐릭터를 만들었어요. ${failed.join('·')}의 조사는 실패해서 나머지 회사 결과로 만들었어요.`
+          : `'${rec.persona.character.name}' 캐릭터를 만들었어요.`,
+      )
       nav(`/characters/${rec.id}`)
     } catch (err) {
       if (!isAbortError(err)) setError(errorMessage(err))
@@ -157,8 +174,22 @@ export function CreateScreen() {
             />
             {readyProviders.length > 0 && (
               <p className="hint">
-                {mode === 'search' ? '이 회사의 고성능 모델과 웹 검색 도구로 자료를 찾고 인격을 추론해요.' : '이 회사의 고성능 모델로 설정 글을 정리해요.'}
+                {mode === 'search'
+                  ? '고성능 모델이 웹 검색으로 자료를 찾고 인격을 추론한 뒤, 저비용 모델이 캐릭터 형식으로 정리해요.'
+                  : '고성능 모델이 설정 글을 분석한 뒤, 저비용 모델이 캐릭터 형식으로 정리해요.'}
               </p>
+            )}
+            {others.length > 0 && (
+              <label className="mt-3 flex items-start gap-2 rounded-xl bg-stone-100 p-3 text-sm dark:bg-stone-800/60">
+                <input type="checkbox" className="mt-0.5 accent-brand-600" checked={crossOn} onChange={(e) => setCrossOn(e.target.checked)} />
+                <span>
+                  {others.map(providerLabel).join('·')}로도 따로 조사해서 교차 검증
+                  <span className="hint block">
+                    여러 회사가 같이 찾은 특징은 신뢰도를 올리고, 서로 다른 점은 "불확실"로 남겨요. 조사는 동시에 해서 시간은 조금만 늘지만, 요금은 회사
+                    수({others.length + 1}곳)만큼 늘어요.
+                  </span>
+                </span>
+              </label>
             )}
           </div>
           <div>

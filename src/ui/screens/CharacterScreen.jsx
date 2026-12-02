@@ -9,6 +9,8 @@ import { useApp } from '../AppContext.jsx'
 import { useAsync, downloadText } from '../hooks.js'
 import { Page, PageHeader } from '../components/Layout.jsx'
 import { Avatar } from '../components/Avatar.jsx'
+import { providerLabel } from '../providerChoice.js'
+import { AppError, errorMessage } from '../../common/errors.js'
 import { Icon } from '../components/Icons.jsx'
 import { PurposePicker } from '../components/PurposePicker.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
@@ -113,6 +115,38 @@ export function CharacterScreen() {
           </span>
         </label>
       </section>
+
+      {rec.generation?.researchers?.length > 0 && (
+        <section className="mb-8">
+          <h2 className="section-title mb-2">만든 방법</h2>
+          {/* 어느 회사·모델이 조사·추론하고 정리했는지 (교차 검증이면 여러 회사) */}
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+            <dt className="text-stone-500 dark:text-stone-400">조사·추론</dt>
+            <dd>
+              {rec.generation.researchers.map((r, i) => (
+                <span key={`${r.provider}-${i}`} className={r.ok ? '' : 'text-stone-400 line-through dark:text-stone-500'} title={r.ok ? '' : errorMessage(new AppError(r.error || 'UNKNOWN', ''))}>
+                  {i > 0 ? ' · ' : ''}
+                  {providerLabel(r.provider)}
+                  {r.model ? ` (${r.model})` : ''}
+                  {r.ok ? '' : ' 실패'}
+                </span>
+              ))}
+              {rec.generation.researchers.filter((r) => r.ok).length > 1 && <span className="ml-1 text-xs text-emerald-700 dark:text-emerald-400">교차 검증</span>}
+            </dd>
+            {rec.generation.structuredBy && (
+              <>
+                <dt className="text-stone-500 dark:text-stone-400">정리</dt>
+                <dd>
+                  {providerLabel(rec.generation.structuredBy.provider)}
+                  {rec.generation.structuredBy.model ? ` (${rec.generation.structuredBy.model})` : ''}
+                  {/* 저비용 모델이 형식을 못 맞춰 고성능으로 다시 했으면 알려 준다 */}
+                  {rec.generation.structuredBy.fixedBy === 'heavy' && <span className="ml-1 text-xs text-stone-500 dark:text-stone-400">고성능으로 다시 정리</span>}
+                </dd>
+              </>
+            )}
+          </dl>
+        </section>
+      )}
 
       {safeSources.length > 0 && (
         <section className="mb-8">
