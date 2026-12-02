@@ -44,7 +44,8 @@ export function App() {
             <Route path="create/form" element={<EditScreen />} />
             <Route path="characters/:id" element={<CharacterScreen />} />
             <Route path="characters/:id/edit" element={<EditScreen />} />
-            <Route path="chat/:id" element={<ChatScreen />} />
+            {/* 대화방 id 는 선택: 없으면 새 대화 (같은 화면을 다시 만들지 않게 한 경로로) */}
+            <Route path="chat/:id/:chatId?" element={<ChatScreen />} />
             <Route path="settings" element={<SettingsScreen />} />
             <Route path="setup" element={<SetupScreen />} />
             <Route path="privacy" element={<PrivacyScreen />} />

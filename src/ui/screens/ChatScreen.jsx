@@ -2,22 +2,29 @@
  * ChatScreen.jsx — 캐릭터와 대화
  * [담당: 곽수호]
  *
- * 주소: /chat/:id?p=목적ID[&c=기타 목적 글][&b=1(비교용 단순 프롬프트)]
+ * 주소 (chatLinks.js 참고)
+ *   새 대화 : /chat/:id?p=목적ID[&c=기타 목적 글][&b=1(비교용 단순 프롬프트)]
+ *             → 첫 메시지를 보낼 때 대화방을 만들고 대화방 주소로 바꾼다 (보내지 않고 나가면 빈 대화방이 남지 않게)
+ *   대화방  : /chat/:id/:chatId
+ *
+ * 목적을 바꾸면 "이 대화에서 이어서 / 새 대화로 시작" 중에서 고른다 (목적별로 기록이 섞이지 않게).
  */
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useParams, useSearchParams } from 'react-router'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { getPersona } from '../../persona/persona.js'
-import { getPurpose, CRISIS_NOTICE } from '../../common/purposes.js'
+import { getPurpose, CRISIS_NOTICE, CUSTOM_PURPOSE_ID } from '../../common/purposes.js'
 import { isAbortError } from '../../common/errors.js'
 import { apiChat } from '../../api/api.js'
 import { configFor, setCurrentProvider } from '../../common/config.js'
-import { loadHistory, clearHistory } from '../../memory/memory.js'
+import { loadHistory, clearHistory, createChat, getChat, updateChat } from '../../memory/memory.js'
 import { useApp } from '../AppContext.jsx'
 import { useAsync } from '../hooks.js'
 import { Avatar } from '../components/Avatar.jsx'
 import { Icon } from '../components/Icons.jsx'
 import { MessageText } from '../components/MessageText.jsx'
-import { ConfirmModal } from '../components/Modal.jsx'
+import { ConfirmModal, Modal } from '../components/Modal.jsx'
+import { PurposePicker } from '../components/PurposePicker.jsx'
+import { chatUrl, chatRoomUrl, chatTitle, purposeOfChat } from '../chatLinks.js'
 import { ProviderSelect } from '../components/ProviderSelect.jsx'
 import { pickProvider, providerLabel, rememberProvider, rememberedProvider } from '../providerChoice.js'
 
@@ -57,10 +64,9 @@ function Typing() {
 }
 
 export function ChatScreen() {
-  const { id } = useParams()
+  const { id, chatId } = useParams()
+  const nav = useNavigate()
   const [params] = useSearchParams()
-  const purpose = getPurpose(params.get('p'), params.get('c'))
-  const baseline = params.get('b') === '1'
   const { configured, settings, readyProviders, updateSettings, toastError, refreshData, dataVersion } = useApp()
   // 이 캐릭터와 대화할 회사: 지금 고른 값 → 이 캐릭터에서 마지막으로 쓴 회사 → 마지막에 쓴 회사 → 첫 회사
   // 고른 값은 캐릭터 id 와 같이 둔다 (다른 캐릭터 대화로 바로 넘어가도 이전 선택이 따라가지 않게)
@@ -68,43 +74,94 @@ export function ChatScreen() {
   const provider = pickProvider(readyProviders, picked.id === id ? picked.provider : '', rememberedProvider(id), settings.current)
 
   const { data: rec, loading } = useAsync(() => getPersona(id), [id, dataVersion])
+  // 대화방 주소면 대화방 정보(목적·이름), 새 대화면 null.
+  // 어느 대화방의 정보인지 같이 받아 둔다: 주소가 막 바뀐 순간에는 이전 결과가 남아 있어서 "없는 대화방"으로 착각하지 않게
+  const chatKey = `${id}/${chatId || ''}`
+  const { data: chatRes, error: chatError } = useAsync(async () => ({ key: chatKey, chat: chatId ? await getChat(id, chatId) : null }), [chatKey, dataVersion])
+  const chatLoading = !chatError && chatRes?.key !== chatKey
+  const chat = chatLoading || chatError ? null : chatRes.chat
+  let purpose = chatId ? (chat ? purposeOfChat(chat) : null) : getPurpose(params.get('p'), params.get('c'))
+  // 비교용 단순 프롬프트: 새 대화는 주소(?b=1), 대화방은 만들 때 기억해 둔 값 (목록에서 다시 열어도 같은 방식으로)
+  let baseline = chatId ? chat?.baseline === true : params.get('b') === '1'
+  // 첫 메시지 뒤 대화방 주소로 바뀌는 순간에는 대화방 정보를 아직 못 읽었다 → 화면을 비우지 않고 직전 값을 그대로 쓴다
+  const last = useRef({ purpose: null, baseline: false })
+  if (purpose) last.current = { purpose, baseline }
+  else if (chatId && chatLoading) ({ purpose, baseline } = last.current)
+  // 대화방 정보를 읽는 중에는 보내기·목적 바꾸기를 막는다 (직전 대화방의 목적으로 보내지 않게)
+  const roomLoading = Boolean(chatId) && chatLoading
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(null) // 받는 중인 답변 (null이면 대기 상태)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [purposeOpen, setPurposeOpen] = useState(false) // 목적 바꾸기 창
+  const [pendingPurpose, setPendingPurpose] = useState(null) // { pid, custom } "이어서 / 새 대화" 묻는 중
+  const [renaming, setRenaming] = useState(null) // 이름 바꾸기 입력값 (null이면 창 닫힘)
   const abortRef = useRef(null)
   const bottomRef = useRef(null)
   const inputRef = useRef(null)
+  // 답을 받는 사이 화면을 떠났거나 다른 대화방으로 옮겼는지 알기 위해 (그러면 끝난 뒤 주소·기록을 건드리지 않는다)
+  const keyRef = useRef(chatKey)
+  keyRef.current = chatKey
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
-    loadHistory(id).then(setMessages, toastError)
-  }, [id, toastError, dataVersion])
+    if (!chatId) return setMessages([]) // 새 대화는 아직 기록이 없다
+    let alive = true // 늦게 끝난 이전 대화방 읽기가 지금 대화방을 덮어쓰지 않게
+    loadHistory(id, chatId).then((h) => alive && setMessages(h), toastError)
+    return () => {
+      alive = false
+    }
+  }, [id, chatId, toastError, dataVersion])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView?.({ block: 'end' })
   }, [messages, streaming])
 
-  useEffect(() => () => abortRef.current?.abort(), []) // 화면을 떠나면 요청 중단
+  // 화면을 떠나거나 다른 대화방으로 옮기면 받던 답을 멈춘다
+  // (대화방 id 만 바뀌면 같은 화면이 계속 쓰여서, 떠날 때만 멈추면 다른 대화방 위에 답이 계속 쌓인다)
+  useEffect(() => () => abortRef.current?.abort(), [chatKey])
 
-  if (!params.get('p') || !purpose) return <Navigate to={`/characters/${id}`} replace />
-  if (loading && !rec) return <div className="p-6">불러오는 중…</div>
+  if (chatError)
+    return (
+      <div className="p-6 text-sm">
+        대화방을 불러오지 못했어요.{' '}
+        <Link to={`/characters/${id}`} className="font-semibold underline">
+          캐릭터로 돌아가기
+        </Link>
+      </div>
+    )
+  if (!chatId && (!params.get('p') || !purpose)) return <Navigate to={`/characters/${id}`} replace />
+  if ((loading && !rec) || (chatId && chatLoading && !purpose)) return <div className="p-6">불러오는 중…</div>
   if (!rec) return <Navigate to="/" replace />
+  if (chatId && !chat && !chatLoading) return <Navigate to={`/characters/${id}`} replace /> // 지워진 대화방
 
   const name = rec.persona.character.name
   const busy = streaming !== null
+  const customText = purpose.id === CUSTOM_PURPOSE_ID ? purpose.name : ''
 
   async function send(e) {
     e?.preventDefault()
     const text = input.trim()
-    if (!text || busy) return
+    if (!text || busy || roomLoading) return
     setInput('')
     setMessages((m) => [...m, { role: 'user', content: text, at: Date.now() }])
     setStreaming('')
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    const startKey = chatKey
+    let cid = chatId
     try {
+      // 새 대화면 첫 메시지 때 대화방을 만든다 ("기타" 목적은 쓴 글을 이름으로 남겨 목적 설명으로 쓴다)
+      if (!cid) cid = (await createChat(id, { purposeId: purpose.id, title: customText, baseline })).chatId
       await apiChat({
         personaId: id,
+        chatId: cid,
         purpose,
         userText: text,
         baseline,
@@ -115,11 +172,73 @@ export function ChatScreen() {
     } catch (err) {
       if (!isAbortError(err)) toastError(err)
     } finally {
-      abortRef.current = null
-      setStreaming(null)
-      setMessages(await loadHistory(id)) // 저장된 기록이 기준 (실패하면 입력이 빠질 수 있음)
+      if (abortRef.current === ctrl) abortRef.current = null
+      const saved = cid ? await loadHistory(id, cid).catch(() => []) : [] // 저장된 기록이 기준
+      const created = cid && cid !== chatId
+      // 새로 만든 대화방에 아무것도 저장되지 않았으면(바로 멈춤·오류) 지운다 → 목록에 안 보이는 빈 대화방이 남지 않게
+      if (created && saved.length === 0) await clearHistory(id, cid).catch(() => {})
+      if (mountedRef.current) setStreaming(null)
+      // 그사이 화면을 떠났거나 다른 대화방으로 옮겼으면 기록·주소를 건드리지 않는다 (사용자를 다시 끌고 오지 않게)
+      if (mountedRef.current && keyRef.current === startKey) {
+        setMessages(saved)
+        // 답을 다 받은 뒤에 대화방 주소로 바꾼다 (받는 도중에 바꾸면 화면이 기록을 다시 읽어 입력이 잠깐 사라짐)
+        if (created && saved.length) nav(chatRoomUrl(id, cid), { replace: true })
+        inputRef.current?.focus()
+      }
       refreshData()
-      inputRef.current?.focus()
+    }
+  }
+
+  /** 목적 바꾸기 창에서 골랐을 때 */
+  function onPickPurpose(pid, custom) {
+    setPurposeOpen(false)
+    if (pid === purpose.id && (custom || '') === customText) return
+    // 아직 대화방이 없으면 묻지 않고 그 목적의 새 대화로
+    if (!chatId) return nav(chatUrl(id, pid, custom, baseline), { replace: true })
+    // 대화방은 있는데 대화가 없으면 묻지 않고 이 대화방의 목적만 바꾼다 (빈 대화방이 남지 않게)
+    if (messages.length === 0) return changeRoomPurpose(pid, custom)
+    setPendingPurpose({ pid, custom })
+  }
+
+  /**
+   * 이 대화방의 목적 바꾸기. "기타" 목적은 쓴 글이 대화방 이름이자 목적 설명이라
+   * 기타로 바꾸면 이름을 그 글로, 기타에서 다른 목적으로 바꾸면 이름을 비운다 (예전 글이 이름으로 남지 않게)
+   */
+  async function changeRoomPurpose(pid, custom) {
+    const patch = { purposeId: pid }
+    if (pid === CUSTOM_PURPOSE_ID) patch.title = custom
+    else if (purpose.id === CUSTOM_PURPOSE_ID) patch.title = ''
+    try {
+      await updateChat(id, chatId, patch)
+      refreshData()
+    } catch (e) {
+      toastError(e)
+    }
+  }
+
+  /** "이 대화에서 이어서": 대화방의 목적만 바꾼다 */
+  function continueHere() {
+    const { pid, custom } = pendingPurpose
+    setPendingPurpose(null)
+    return changeRoomPurpose(pid, custom)
+  }
+
+  /** "새 대화로 시작" */
+  function startNew() {
+    const { pid, custom } = pendingPurpose
+    setPendingPurpose(null)
+    nav(chatUrl(id, pid, custom, baseline))
+  }
+
+  async function rename(e) {
+    e.preventDefault()
+    if (purpose.id === CUSTOM_PURPOSE_ID && !renaming.trim()) return // 기타 목적은 이름이 곧 목적이라 비울 수 없다
+    try {
+      await updateChat(id, chatId, { title: renaming })
+      setRenaming(null)
+      refreshData()
+    } catch (err) {
+      toastError(err)
     }
   }
 
@@ -129,10 +248,15 @@ export function ChatScreen() {
     updateSettings(() => setCurrentProvider(p)) // 새 캐릭터·만들기 화면의 기본값도 이 회사로
   }
 
+  /** 이 대화방만 지우고 캐릭터 화면으로 */
   async function clear() {
-    await clearHistory(id)
-    setMessages([])
-    refreshData()
+    try {
+      await clearHistory(id, chatId)
+      refreshData()
+      nav(`/characters/${id}`, { replace: true })
+    } catch (e) {
+      toastError(e)
+    }
   }
 
   return (
@@ -143,14 +267,33 @@ export function ChatScreen() {
         </Link>
         <Avatar name={name} size="sm" />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-bold leading-tight">{name}</p>
-          <p className="truncate text-xs text-stone-500 dark:text-stone-400">
-            {purpose.name}
-            {baseline && ' · 비교용 단순 프롬프트'}
+          <p className="truncate font-bold leading-tight">
+            {name}
+            {chat?.title && purpose.id !== CUSTOM_PURPOSE_ID && <span className="font-normal text-stone-500 dark:text-stone-400"> · {chat.title}</span>}
           </p>
+          {/* 목적을 눌러 바꾼다 */}
+          <button
+            type="button"
+            className="flex max-w-full items-center gap-0.5 truncate text-xs text-stone-500 hover:text-brand-700 disabled:opacity-50 dark:text-stone-400 dark:hover:text-brand-400"
+            onClick={() => setPurposeOpen(true)}
+            disabled={busy || roomLoading}
+            title="목적 바꾸기"
+          >
+            <span className="truncate">
+              {purpose.name}
+              {baseline && ' · 비교용 단순 프롬프트'}
+            </span>
+            <span aria-hidden="true">▾</span>
+            <span className="sr-only">목적 바꾸기</span>
+          </button>
         </div>
         <ProviderSelect compact value={provider} onChange={chooseProvider} tier={purpose.tier} disabled={busy} />
-        <button className="icon-btn" onClick={() => setConfirmClear(true)} aria-label="대화 기록 지우기" title="대화 기록 지우기" disabled={busy || !messages.length}>
+        {chatId && (
+          <button className="icon-btn" onClick={() => setRenaming(chat?.title || '')} aria-label="대화방 이름 바꾸기" title="대화방 이름 바꾸기" disabled={busy}>
+            <Icon name="pen" />
+          </button>
+        )}
+        <button className="icon-btn" onClick={() => setConfirmClear(true)} aria-label="이 대화방 지우기" title="이 대화방 지우기" disabled={busy || !chatId}>
           <Icon name="trash" />
         </button>
       </header>
@@ -215,16 +358,70 @@ export function ChatScreen() {
               <Icon name="stop" />
             </button>
           ) : (
-            <button className="btn btn-primary size-11 shrink-0 p-0" disabled={!input.trim()} aria-label="보내기">
+            <button className="btn btn-primary size-11 shrink-0 p-0" disabled={!input.trim() || roomLoading} aria-label="보내기">
               <Icon name="send" />
             </button>
           )}
         </div>
       </form>
 
-      <ConfirmModal open={confirmClear} title="대화 기록을 지울까요?" danger confirmText="지우기" onConfirm={clear} onClose={() => setConfirmClear(false)}>
-        {name}와(과)의 대화가 모두 지워져요. 캐릭터는 그대로 남아요.
+      <ConfirmModal open={confirmClear} title="이 대화방을 지울까요?" danger confirmText="지우기" onConfirm={clear} onClose={() => setConfirmClear(false)}>
+        “{chatTitle(chat)}” 대화가 지워져요. {name}와(과)의 다른 대화방과 캐릭터는 그대로 남아요.
       </ConfirmModal>
+
+      <Modal open={purposeOpen} title="목적 바꾸기" onClose={() => setPurposeOpen(false)}>
+        <PurposePicker onSelect={onPickPurpose} />
+      </Modal>
+
+      <Modal
+        open={!!pendingPurpose}
+        title="이 대화에서 이어서 할까요?"
+        onClose={() => setPendingPurpose(null)}
+        actions={
+          <>
+            <button className="btn btn-ghost" onClick={continueHere}>
+              이어서 하기
+            </button>
+            <button className="btn btn-primary" onClick={startNew}>
+              새 대화로 시작
+            </button>
+          </>
+        }
+      >
+        새 대화로 시작하면 지금 대화는 그대로 남고, 목적에 맞는 대화방이 따로 생겨요. 이어서 하면 지금까지의 대화를 기억한 채로 목적만 바뀌어요.
+      </Modal>
+
+      <Modal
+        open={renaming !== null}
+        title="대화방 이름"
+        onClose={() => setRenaming(null)}
+        actions={
+          <>
+            <button className="btn btn-ghost" onClick={() => setRenaming(null)}>
+              취소
+            </button>
+            <button className="btn btn-primary" form="rename-chat" disabled={purpose.id === CUSTOM_PURPOSE_ID && !renaming?.trim()}>
+              저장
+            </button>
+          </>
+        }
+      >
+        <form id="rename-chat" onSubmit={rename}>
+          <label className="sr-only" htmlFor="chat-title">
+            새 이름
+          </label>
+          <input
+            id="chat-title"
+            className="input"
+            value={renaming ?? ''}
+            maxLength={60}
+            placeholder={purpose.id === CUSTOM_PURPOSE_ID ? '직접 쓴 목적' : purpose.name}
+            onChange={(e) => setRenaming(e.target.value)}
+            autoFocus
+          />
+          <p className="hint">{purpose.id === CUSTOM_PURPOSE_ID ? '직접 쓴 목적이라 이름이 곧 목적 설명이에요.' : '비우면 목적 이름으로 보여요.'}</p>
+        </form>
+      </Modal>
     </div>
   )
 }
