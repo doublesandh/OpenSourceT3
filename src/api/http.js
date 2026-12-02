@@ -2,7 +2,7 @@
  * http.js — fetch 공통 처리 (오류 코드 변환, 스트리밍 읽기)
  * [담당: 오승민]
  */
-import { AppError, ErrCode } from '../common/errors.js'
+import { AppError, ErrCode, isAbortError } from '../common/errors.js'
 
 /** 서버가 준 오류 JSON에서 사람이 읽을 메시지 꺼내기 (회사마다 모양이 조금씩 다름) */
 function extractMessage(body) {
@@ -55,6 +55,8 @@ export async function requestJson(url, init) {
   try {
     return await res.json()
   } catch (e) {
+    // 본문을 받는 도중에 멈춘 것이면 "형식 오류"가 아니라 "중단" (다른 모델로 다시 시도하지 않게)
+    if (isAbortError(e) || init?.signal?.aborted) throw new AppError(ErrCode.CANCELLED, '요청 중단', e)
     throw new AppError(ErrCode.PARSE, '응답 JSON을 읽지 못했습니다', e)
   }
 }

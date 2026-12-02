@@ -61,7 +61,8 @@
   }
   .icon-btn {
     @apply inline-flex size-10 items-center justify-center rounded-full text-stone-600 transition hover:bg-stone-200/70
-      dark:text-stone-300 dark:hover:bg-stone-800;
+      disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent
+      dark:text-stone-300 dark:hover:bg-stone-800 dark:disabled:hover:bg-transparent;
   }
   .card {
     @apply rounded-2xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900;

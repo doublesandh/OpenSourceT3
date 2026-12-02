@@ -93,6 +93,8 @@ function readKeys() {
  */
 function migrateLegacy(old) {
   const s = defaultSettings()
+  // 예전 형식에서 어느 회사 키였는지 기억해 둔다 (다른 탭에 남은 예전 키를 엉뚱한 회사에 붙이지 않게)
+  if (isRealProvider(old.provider)) s.legacyProvider = old.provider
   if (typeof old.temperature === 'number') s.temperature = old.temperature
   if (typeof old.rememberKey === 'boolean') s.rememberKey = old.rememberKey
   const legacyKey = safeGet(globalThis.localStorage, LEGACY_API_KEY_KEY) || safeGet(globalThis.sessionStorage, LEGACY_API_KEY_KEY) || ''
@@ -124,6 +126,7 @@ export function loadSettings() {
     if (typeof raw.temperature === 'number') s.temperature = raw.temperature
     if (typeof raw.rememberKey === 'boolean') s.rememberKey = raw.rememberKey
     if (typeof raw.testMode === 'boolean') s.testMode = raw.testMode
+    if (isRealProvider(raw.legacyProvider)) s.legacyProvider = raw.legacyProvider
     for (const [id, p] of Object.entries(raw.providers || {})) {
       if (isRealProvider(id) && p && typeof p === 'object') s.providers[id] = { apiKey: '', modelLight: str(p.modelLight), modelHeavy: str(p.modelHeavy) }
     }
@@ -132,11 +135,16 @@ export function loadSettings() {
     if (!isRealProvider(id) || !str(key)) continue
     s.providers[id] = { modelLight: '', modelHeavy: '', ...s.providers[id], apiKey: key }
   }
-  // 탭 여러 개를 열어 둔 채 업데이트되면, 다른 탭의 sessionStorage 에 예전 형식 키가 남을 수 있다 → 지금 고른 회사로 옮긴다
+  // 탭 여러 개를 열어 둔 채 업데이트되면, 다른 탭의 sessionStorage 에 예전 형식 키가 남을 수 있다.
+  // 예전 설정의 회사(legacyProvider)에 키가 없을 때만 그 회사로 옮기고, 남은 예전 키는 어느 경우든 지운다
+  // (지운 키가 되살아나거나 다른 회사로 보내지지 않게)
   const leftover = safeGet(globalThis.sessionStorage, LEGACY_API_KEY_KEY) || safeGet(globalThis.localStorage, LEGACY_API_KEY_KEY)
-  if (leftover && isRealProvider(s.current) && !s.providers[s.current]?.apiKey) {
-    s.providers[s.current] = { modelLight: '', modelHeavy: '', ...s.providers[s.current], apiKey: leftover }
-    saveSettings(s)
+  if (leftover) {
+    const to = s.legacyProvider
+    if (to && !s.providers[to]?.apiKey) {
+      s.providers[to] = { modelLight: '', modelHeavy: '', ...s.providers[to], apiKey: leftover }
+      saveSettings(s)
+    }
     safeSet(globalThis.localStorage, LEGACY_API_KEY_KEY, null)
     safeSet(globalThis.sessionStorage, LEGACY_API_KEY_KEY, null)
   }
@@ -157,6 +165,7 @@ export function saveSettings(settings) {
     if (str(p.apiKey)) keys[id] = p.apiKey
   }
   const stored = { version: SETTINGS_VERSION, current: str(s.current), providers: models, temperature: s.temperature ?? null, rememberKey: s.rememberKey !== false, testMode: Boolean(s.testMode) }
+  if (isRealProvider(s.legacyProvider)) stored.legacyProvider = s.legacyProvider
   safeSet(globalThis.localStorage, CONFIG_KEY, JSON.stringify(stored))
   // 키는 한 곳에만 둔다 (기억하기를 끄면 localStorage 에서 지운다)
   safeSet(globalThis.localStorage, API_KEYS_KEY, null)
@@ -285,11 +294,9 @@ export function clearApiKey(providerId) {
     if (!providerId || id === providerId) p.apiKey = ''
   }
   saveSettings(s)
-  if (!providerId) {
-    // 예전 형식 키가 남아 있을 수도 있으니 같이 지운다
-    safeSet(globalThis.localStorage, LEGACY_API_KEY_KEY, null)
-    safeSet(globalThis.sessionStorage, LEGACY_API_KEY_KEY, null)
-  }
+  // 예전 형식 키가 남아 있을 수도 있으니 같이 지운다 (회사 하나만 지울 때도: 지운 키가 되살아나지 않게)
+  safeSet(globalThis.localStorage, LEGACY_API_KEY_KEY, null)
+  safeSet(globalThis.sessionStorage, LEGACY_API_KEY_KEY, null)
 }
 
 /** 이 회사 설정으로 대화를 시작할 수 있는지 */

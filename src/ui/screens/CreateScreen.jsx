@@ -2,7 +2,7 @@
  * CreateScreen.jsx — 새 캐릭터 만들기 (검색 / 설정 글 / 직접 입력 / 파일 가져오기)
  * [담당: 곽수호]
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { createPersonaFromSearch, createPersonaFromText, importPersonaJson } from '../../persona/persona.js'
 import { errorMessage, isAbortError } from '../../common/errors.js'
@@ -21,7 +21,7 @@ const MODES = [
   { id: 'import', icon: 'upload', title: 'JSON 파일 가져오기', desc: '친구에게 받았거나 내보내 둔 캐릭터 파일을 불러와요.' },
 ]
 
-function Progress({ progress, onCancel }) {
+function Progress({ progress, onCancel, search }) {
   return (
     <div className="card p-5" role="status" aria-live="polite">
       <div className="mb-2 flex items-center justify-between text-sm">
@@ -31,7 +31,9 @@ function Progress({ progress, onCancel }) {
       <div className="h-2 overflow-hidden rounded-full bg-stone-200 dark:bg-stone-800">
         <div className="h-full rounded-full bg-brand-500 transition-all duration-500" style={{ width: `${progress.percent}%` }} />
       </div>
-      <p className="mt-3 text-xs text-stone-500 dark:text-stone-400">검색과 인격 추론에 1~2분 걸릴 수 있어요. 고성능 모델과 웹 검색 요금이 들어요.</p>
+      <p className="mt-3 text-xs text-stone-500 dark:text-stone-400">
+        {search ? '검색과 인격 추론에 1~2분 걸릴 수 있어요. 고성능 모델과 웹 검색 요금이 들어요.' : '설정 글 분석에 1분쯤 걸릴 수 있어요. 고성능 모델 요금이 들어요.'}
+      </p>
       <button className="btn btn-ghost mt-3" onClick={onCancel}>
         중단
       </button>
@@ -54,6 +56,15 @@ export function CreateScreen() {
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState('')
   const abortRef = useRef(null)
+  // 만드는 도중 메뉴로 다른 화면에 가면 멈춘다 (고성능 모델·검색 요금이 계속 나가지 않게)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      abortRef.current?.abort()
+    }
+  }, [])
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
 
   async function choose(m) {
@@ -102,12 +113,13 @@ export function CreateScreen() {
           ? `'${rec.persona.character.name}' 캐릭터를 만들었어요. ${failed.join('·')}의 조사는 실패해서 나머지 회사 결과로 만들었어요.`
           : `'${rec.persona.character.name}' 캐릭터를 만들었어요.`,
       )
-      nav(`/characters/${rec.id}`)
+      // 그사이 다른 화면으로 갔으면 끌고 오지 않는다 (만든 캐릭터는 홈에서 보임)
+      if (mountedRef.current) nav(`/characters/${rec.id}`)
     } catch (err) {
-      if (!isAbortError(err)) setError(errorMessage(err))
+      if (!isAbortError(err) && mountedRef.current) setError(errorMessage(err))
     } finally {
       abortRef.current = null
-      setProgress(null)
+      if (mountedRef.current) setProgress(null)
     }
   }
 
@@ -159,7 +171,7 @@ export function CreateScreen() {
       )}
 
       {progress ? (
-        <Progress progress={progress} onCancel={() => abortRef.current?.abort()} />
+        <Progress progress={progress} search={mode === 'search'} onCancel={() => abortRef.current?.abort()} />
       ) : (
         <form onSubmit={run} className="space-y-4">
           <div>

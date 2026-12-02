@@ -108,8 +108,10 @@ describe('대화방', () => {
     await expect(updateChat('a', 'chat_none', { title: 'y' })).rejects.toMatchObject({ code: 'NOT_FOUND' })
     await clearHistory('a', c1.chatId)
     expect((await listChats('a')).map((c) => c.chatId)).toEqual([c2.chatId])
-    await clearHistory('a', c2.chatId) // 마지막 대화방을 지우면 기록 자체를 지운다
-    expect(await conversationsStore.get('a')).toBeNull()
+    await clearHistory('a', c2.chatId) // 마지막 대화방을 지워도 "지운 기록"은 남긴다 (다른 기기에서 되살아나지 않게)
+    const rec = await conversationsStore.get('a')
+    expect(rec.chats).toEqual([])
+    expect(rec.deletedChats.map((d) => d.id).sort()).toEqual([c1.chatId, c2.chatId].sort())
     await createChat('a')
     await createChat('a')
     await clearHistory('a') // chatId 없으면 전부 (캐릭터 삭제 때)

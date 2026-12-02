@@ -20,7 +20,7 @@ import { AppError, ErrCode } from '../common/errors.js'
 import { loadConfig, isConfigured, modelForTier } from '../common/config.js'
 import { getProvider } from '../common/providers.js'
 import { getPersona, buildPersonaPrompt, buildBaselinePrompt } from '../persona/persona.js'
-import { loadHistory, appendMessages, recentMessages } from '../memory/memory.js'
+import { loadHistory, appendMessages, recentMessages, getChat } from '../memory/memory.js'
 import { openaiCompat } from './providers/openaiCompat.js'
 import { anthropic } from './providers/anthropic.js'
 import { testProvider } from './providers/test.js'
@@ -97,6 +97,8 @@ export async function apiChat({ personaId, chatId, purpose = null, userText, bas
 
   const record = await getPersona(personaId)
   if (!record) throw new AppError(ErrCode.NOT_FOUND, `캐릭터 없음: ${personaId}`)
+  // 대화방이 (다른 탭에서) 지워졌으면 AI를 부르기 전에 알린다 — 요금만 나가고 답을 저장하지 못하는 일이 없게
+  if (chatId && !(await getChat(personaId, chatId))) throw new AppError(ErrCode.NOT_FOUND, '대화방을 찾을 수 없습니다')
   const characterPrompt = baseline ? buildBaselinePrompt(record.persona) : buildPersonaPrompt(record.persona, purpose, text)
   const system = buildSystemPrompt({ characterPrompt, purpose })
 
@@ -151,8 +153,10 @@ export async function apiChat({ personaId, chatId, purpose = null, userText, bas
  * @param {object} req
  * @param {string} [req.system]
  * @param {string} req.prompt
- * @param {'light'|'heavy'} [req.tier]  인격 추론은 'heavy'
+ * @param {'light'|'heavy'} [req.tier]  인격 추론은 'heavy', 정해진 형식으로 옮기기는 'light'
  * @param {boolean} [req.json]          JSON 객체로 답하게 요청
+ * @param {AbortSignal} [req.signal]
+ * @param {object} [req.config]         쓸 회사 설정 (생략하면 지금 고른 회사)
  * @param {object} [req.meta]           테스트 모드가 쓰는 부가 정보 (예: { name, source })
  * @returns {Promise<string>}
  */
@@ -167,6 +171,8 @@ export async function apiComplete({ system, prompt, tier = 'heavy', json = false
  * @param {object} req
  * @param {string} req.query   검색해서 알아낼 내용 (자연어)
  * @param {string} [req.system]
+ * @param {AbortSignal} [req.signal]
+ * @param {object} [req.config]  쓸 회사 설정 (생략하면 지금 고른 회사)
  * @returns {Promise<{text: string, sources: Array<{title: string, url: string}>}>}
  */
 export async function apiSearch({ query, system, signal, config }) {

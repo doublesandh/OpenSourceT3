@@ -4,7 +4,7 @@
  *
  * 한 캐릭터와 대화방을 여러 개 둘 수 있다 (목적별로 따로, 또는 같은 목적으로 새로 시작).
  * 저장은 캐릭터마다 기록 하나에 대화방 목록을 넣는다:
- *   { personaId, chats: [ { id, purposeId, title, baseline?, messages, createdAt, updatedAt } ], updatedAt }
+ *   { personaId, chats: [ { id, purposeId, title, baseline?, messages, createdAt, updatedAt } ], deletedChats, updatedAt }
  *   baseline: 비교용 단순 프롬프트 모드로 시작한 대화방 (다시 열어도 같은 방식으로 이어 가야 비교가 섞이지 않는다)
  * 왜 캐릭터마다 한 기록인가: 저장소(IndexedDB 칸, Supabase 표)를 바꾸지 않아도 되고,
  * 예전 기록 { personaId, messages } 도 읽을 때 자동으로 "첫 대화방"이 된다 (이전 작업 불필요).
@@ -16,50 +16,38 @@
  * TODO(오승민):
  *   [ ] 긴 대화 요약 기억: 오래된 메시지를 저비용 모델로 요약해 summary 필드에 보관 → buildContext에 포함
  *   [ ] 메시지 하나 삭제 / 다시 생성
- *   [ ] 두 기기에서 같은 캐릭터의 다른 대화방을 동시에 쓰면 나중에 저장한 쪽만 남는다 (기록 단위가 캐릭터라서)
+ *
+ * 여러 기기: 계정에 올릴 때·동기화할 때 대화방 단위로 합친다 (storage.js 의 mergeConversations).
+ * 같은 대화방에 두 기기가 동시에 쓰면 그 대화방은 나중에 저장한 쪽이 남는다.
  */
 import { AppError, ErrCode } from '../common/errors.js'
 import { newId } from '../common/ids.js'
-import { conversationsStore } from '../storage/storage.js'
+import { conversationsStore, chatsOfRecord, LEGACY_CHAT_ID } from '../storage/storage.js'
+
+export { LEGACY_CHAT_ID } // 예전 기록(대화방이 없던 때)을 옮긴 첫 대화방 id
 
 /** LLM에 보낼 최근 메시지 수 (토큰 절약) */
 export const RECENT_MESSAGES = 20
-/** 예전 기록(대화방이 없던 때)을 옮긴 첫 대화방 id */
-export const LEGACY_CHAT_ID = 'chat_first'
 const MAX_TITLE = 60
 
 const lastOf = (chat) => chat.messages[chat.messages.length - 1] ?? null
 const newest = (chats) => [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] ?? null
 const cleanTitle = (t) => (typeof t === 'string' ? t.trim().slice(0, MAX_TITLE) : '')
 
-/** 저장된 기록 → 대화방 목록 (예전 모양이면 바꿔서) */
-function chatsOf(rec) {
-  if (!rec) return []
-  if (Array.isArray(rec.chats)) return rec.chats.filter((c) => c?.id && Array.isArray(c.messages))
-  if (Array.isArray(rec.messages) && rec.messages.length) {
-    const msgs = rec.messages
-    return [
-      {
-        id: LEGACY_CHAT_ID,
-        purposeId: [...msgs].reverse().find((m) => m.purposeId)?.purposeId ?? null, // 마지막에 쓴 목적
-        title: '',
-        messages: msgs,
-        createdAt: msgs[0]?.at || rec.updatedAt || Date.now(),
-        updatedAt: rec.updatedAt || msgs[msgs.length - 1]?.at || Date.now(),
-      },
-    ]
-  }
-  return []
+/** 이 캐릭터의 대화방 목록과 지운 대화방 기록 */
+async function readRecord(personaId) {
+  const rec = await conversationsStore.get(personaId)
+  return { chats: chatsOfRecord(rec), deletedChats: rec?.deletedChats || [] }
 }
 
 async function readChats(personaId) {
-  return chatsOf(await conversationsStore.get(personaId))
+  return (await readRecord(personaId)).chats
 }
 
-/** 대화방 목록 저장 (하나도 없으면 기록을 지운다). 예전 messages 칸은 버린다 */
-async function writeChats(personaId, chats) {
-  if (!chats.length) return conversationsStore.remove(personaId)
-  return conversationsStore.put({ personaId, chats })
+/** 대화방 목록 저장 (지운 대화방 기록은 그대로 둔다). 예전 messages 칸은 버린다 */
+async function writeChats(personaId, chats, deletedChats) {
+  if (deletedChats === undefined) deletedChats = (await readRecord(personaId)).deletedChats
+  return conversationsStore.put({ personaId, chats, deletedChats })
 }
 
 /** 화면용 요약 */
@@ -178,8 +166,13 @@ export async function listChats(personaId) {
  */
 export async function clearHistory(personaId, chatId) {
   if (!chatId) return conversationsStore.remove(personaId)
-  const chats = await readChats(personaId)
-  await writeChats(personaId, chats.filter((c) => c.id !== chatId))
+  const { chats, deletedChats } = await readRecord(personaId)
+  // 지운 기록을 남긴다: 다른 기기에 남아 있던 이 대화방이 동기화 때 되살아나지 않게
+  await writeChats(
+    personaId,
+    chats.filter((c) => c.id !== chatId),
+    [{ id: chatId, at: Date.now() }, ...deletedChats.filter((d) => d.id !== chatId)],
+  )
 }
 
 /** 최근 n개만 고르기 (LLM 요청에 넣을 부분) */
@@ -195,7 +188,7 @@ export function recentMessages(history, n = RECENT_MESSAGES) {
 export async function listConversations() {
   const all = await conversationsStore.list()
   return all
-    .flatMap((rec) => chatsOf(rec).map((c) => summary(rec.personaId, c)))
+    .flatMap((rec) => chatsOfRecord(rec).map((c) => summary(rec.personaId, c)))
     .filter((c) => c.count > 0)
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
 }

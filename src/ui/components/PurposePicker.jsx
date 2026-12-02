@@ -48,7 +48,14 @@ export function PurposePicker({ onSelect }) {
             if (custom.trim()) onSelect(CUSTOM_PURPOSE_ID, custom.trim())
           }}
         >
-          <input className="input" value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="예: 면접 연습, 소설 설정 회의" maxLength={60} />
+          <input
+            className="input"
+            aria-label="직접 쓰는 목적"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+            placeholder="예: 면접 연습, 소설 설정 회의"
+            maxLength={60}
+          />
           <button className="btn btn-primary shrink-0" disabled={!custom.trim()}>
             시작
           </button>

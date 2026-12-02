@@ -41,7 +41,7 @@ export function ProviderSelect({ value, onChange, tier = 'light', label, compact
         aria-label={label ? undefined : '대화할 AI 회사'}
         className={
           compact
-            ? 'max-w-36 truncate rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-semibold sm:max-w-56 dark:border-stone-700 dark:bg-stone-900'
+            ? 'max-w-24 truncate rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-semibold sm:max-w-56 dark:border-stone-700 dark:bg-stone-900'
             : 'input'
         }
         value={value}

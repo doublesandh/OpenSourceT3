@@ -312,6 +312,8 @@ export async function generateFromSearch({ name, source = '', keywords = '', onP
  * @param {string} req.name
  * @param {string} [req.source]  비우면 "자체 창작"
  * @param {string} req.text      사용자가 쓴 설정 글
+ * @param {(p: {percent: number, step: string}) => void} [req.onProgress]
+ * @param {AbortSignal} [req.signal]
  * @param {object} [req.config]  쓸 회사 설정. 생략하면 지금 고른 회사
  * @param {object[]} [req.crossCheck] 같이 추론할 다른 회사 설정들
  * @returns {Promise<GenerateResult>}
