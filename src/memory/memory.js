@@ -4,7 +4,8 @@
  *
  * 한 캐릭터와 대화방을 여러 개 둘 수 있다 (목적별로 따로, 또는 같은 목적으로 새로 시작).
  * 저장은 캐릭터마다 기록 하나에 대화방 목록을 넣는다:
- *   { personaId, chats: [ { id, purposeId, title, messages, createdAt, updatedAt } ], updatedAt }
+ *   { personaId, chats: [ { id, purposeId, title, baseline?, messages, createdAt, updatedAt } ], updatedAt }
+ *   baseline: 비교용 단순 프롬프트 모드로 시작한 대화방 (다시 열어도 같은 방식으로 이어 가야 비교가 섞이지 않는다)
  * 왜 캐릭터마다 한 기록인가: 저장소(IndexedDB 칸, Supabase 표)를 바꾸지 않아도 되고,
  * 예전 기록 { personaId, messages } 도 읽을 때 자동으로 "첫 대화방"이 된다 (이전 작업 불필요).
  *
@@ -68,6 +69,7 @@ function summary(personaId, chat) {
     chatId: chat.id,
     purposeId: chat.purposeId ?? null,
     title: chat.title || '',
+    baseline: chat.baseline === true,
     last: lastOf(chat),
     count: chat.messages.length,
     createdAt: chat.createdAt,
@@ -124,14 +126,15 @@ export async function appendMessages(personaId, messages, chatId) {
 /**
  * 새 대화방 만들기
  * @param {string} personaId
- * @param {{purposeId?: string|null, title?: string}} [opts]
+ * @param {{purposeId?: string|null, title?: string, baseline?: boolean}} [opts]  baseline: 비교용 단순 프롬프트 대화방
  * @returns {Promise<object>} 만든 대화방 요약 (chatId 포함)
  */
-export async function createChat(personaId, { purposeId = null, title = '' } = {}) {
+export async function createChat(personaId, { purposeId = null, title = '', baseline = false } = {}) {
   if (!personaId) throw new AppError(ErrCode.INVALID_ARG, '캐릭터 id가 없습니다')
   const chats = await readChats(personaId)
   const now = Date.now()
   const chat = { id: newId('chat'), purposeId, title: cleanTitle(title), messages: [], createdAt: now, updatedAt: now }
+  if (baseline) chat.baseline = true
   chats.push(chat)
   await writeChats(personaId, chats)
   return summary(personaId, chat)
@@ -161,7 +164,7 @@ export async function getChat(personaId, chatId) {
 
 /**
  * 이 캐릭터의 대화방 목록 (최근 순)
- * @returns {Promise<Array<{personaId, chatId, purposeId, title, last, count, createdAt, updatedAt}>>}
+ * @returns {Promise<Array<{personaId, chatId, purposeId, title, baseline, last, count, createdAt, updatedAt}>>}
  */
 export async function listChats(personaId) {
   const chats = await readChats(personaId)

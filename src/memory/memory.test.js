@@ -133,6 +133,13 @@ describe('대화방', () => {
     expect(rec.chats[0].messages.map((m) => m.content)).toEqual(['예전 대화', '응', '이어서'])
   })
 
+  it('비교용 단순 프롬프트 대화방은 표시가 남는다', async () => {
+    const b = await createChat('a', { purposeId: 'chat_daily', baseline: true })
+    const n = await createChat('a', { purposeId: 'chat_daily' })
+    expect((await getChat('a', b.chatId)).baseline).toBe(true)
+    expect((await getChat('a', n.chatId)).baseline).toBe(false)
+  })
+
   it('대화 목록은 대화방 단위, 빈 대화방 제외', async () => {
     const c1 = await createChat('a', { purposeId: 'chat_daily' })
     await createChat('a', { purposeId: 'talk_love' }) // 빈 대화방
@@ -166,6 +173,13 @@ describe('저장소: 계정별 분리와 옮기기', () => {
     expect(await importAll(backup)).toBe(2)
     expect((await personasStore.get('p1')).persona).toEqual({ a: 1 })
     expect((await loadHistory('p1')).map((m) => m.content)).toEqual(['x'])
+    // 백업을 불러와도 그 뒤에 만든 대화방은 지워지지 않는다 (대화방 단위로 합침)
+    const later = await createChat('p1', { purposeId: 'talk_love' })
+    await appendMessages('p1', [{ role: 'user', content: '나중 대화' }], later.chatId)
+    await importAll(backup)
+    const after = await listChats('p1')
+    expect(after).toHaveLength(2)
+    expect(after.map((c) => c.chatId)).toContain(later.chatId)
     // 대화방이 생기기 전에 만든 백업도 불러온다
     await clearLocalData()
     expect(await importAll({ app: 'opensourcet3', conversations: [{ personaId: 'p2', messages: [{ role: 'user', content: 'old', at: 1 }] }] })).toBe(1)
