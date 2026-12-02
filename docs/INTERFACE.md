@@ -90,7 +90,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 
 | 함수 | 반환 | 설명 |
 |---|---|---|
-| `createChat(personaId, { purposeId?, title? })` | `Promise<ChatSummary>` | 새 대화방 |
+| `createChat(personaId, { purposeId?, title?, baseline? })` | `Promise<ChatSummary>` | 새 대화방. `baseline` 이면 비교용 단순 프롬프트 대화방 |
 | `listChats(personaId)` | `Promise<ChatSummary[]>` | 이 캐릭터의 대화방 (최근 순, 빈 대화방 포함) |
 | `getChat(personaId, chatId)` | `Promise<ChatSummary \| null>` | |
 | `updateChat(personaId, chatId, { purposeId?, title? })` | `Promise<ChatSummary>` | 목적을 바꿔 이어 할 때, 이름 바꾸기. 없으면 `NOT_FOUND` |
@@ -107,7 +107,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 // provider·model 은 AI 답변(assistant)에만 붙는다. 어느 회사·모델이 답했는지 (회사별 일관성 비교용)
 
 /** ChatSummary — 대화방 요약 (화면용) */
-{ personaId, chatId, purposeId: string|null, title: string, last: Message|null, count, createdAt, updatedAt }
+{ personaId, chatId, purposeId: string|null, title: string, baseline: boolean, last: Message|null, count, createdAt, updatedAt }
 ```
 
 ## 6. storage/ — 오승민
