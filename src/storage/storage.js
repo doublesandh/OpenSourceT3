@@ -9,7 +9,8 @@
  *
  * 저장하는 기록의 모양
  *   personas      : { id, persona(페르소나 JSON), origin, createdAt, updatedAt }
- *   conversations : { personaId, messages: [{ role, content, at, purposeId }], updatedAt }
+ *   conversations : { personaId, chats: [{ id, purposeId, title, messages: [{ role, content, at, purposeId }] }], updatedAt }
+ *                   (캐릭터 하나에 대화방 여러 개. 예전 모양 { personaId, messages } 는 memory.js 가 읽을 때 바꿔 준다)
  *
  * 사용하는 쪽: persona/ (personas), memory/ (conversations), ui/ (로그인·백업 메뉴)
  */
@@ -159,8 +160,31 @@ export async function exportAll() {
   }
 }
 
+/** 기록 → 대화방 목록 (예전 모양이면 첫 대화방 하나로. memory.js 의 chatsOf 와 같은 규칙) */
+function chatsForImport(rec) {
+  if (Array.isArray(rec?.chats)) return rec.chats
+  if (Array.isArray(rec?.messages) && rec.messages.length) {
+    return [{ id: 'chat_first', purposeId: null, title: '', messages: rec.messages, createdAt: rec.messages[0]?.at || 0, updatedAt: rec.updatedAt || 0 }]
+  }
+  return []
+}
+
 /**
- * 백업 불러오기. 같은 ID는 덮어쓴다.
+ * 백업의 대화 기록을 이 기기 기록과 합친다: 대화방 id 가 같으면 더 최근 것, 나머지는 둘 다 남긴다.
+ * (예전 백업을 불러와도 그 뒤에 만든 대화방이 지워지지 않게)
+ */
+function mergeChatsForImport(existing, incoming) {
+  if (!existing) return incoming
+  const byId = new Map(chatsForImport(existing).map((c) => [c.id, c]))
+  for (const c of chatsForImport(incoming)) {
+    const old = byId.get(c.id)
+    if (!old || (c.updatedAt || 0) > (old.updatedAt || 0)) byId.set(c.id, c)
+  }
+  return { personaId: incoming.personaId, chats: [...byId.values()] }
+}
+
+/**
+ * 백업 불러오기. 캐릭터는 같은 ID면 덮어쓰고, 대화 기록은 대화방 단위로 합친다.
  * @returns {Promise<number>} 불러온 기록 수
  */
 export async function importAll(backup) {
@@ -173,8 +197,9 @@ export async function importAll(backup) {
     }
   }
   for (const rec of backup.conversations || []) {
-    if (rec?.personaId && Array.isArray(rec.messages)) {
-      await conversationsStore.put(rec)
+    // 대화방이 있는 새 모양(chats)과 예전 모양(messages) 백업 모두 받는다
+    if (rec?.personaId && (Array.isArray(rec.chats) || Array.isArray(rec.messages))) {
+      await conversationsStore.put(mergeChatsForImport(await conversationsStore.get(rec.personaId), rec))
       n++
     }
   }

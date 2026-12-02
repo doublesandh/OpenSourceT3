@@ -5,7 +5,7 @@ import { normalizeMessages } from './providers/anthropic.js'
 import { readSSE } from './http.js'
 import { saveConfig } from '../common/config.js'
 import { savePersona } from '../persona/persona.js'
-import { loadHistory } from '../memory/memory.js'
+import { loadHistory, createChat } from '../memory/memory.js'
 import { clearLocalData } from '../storage/storage.js'
 import { getPurpose } from '../common/purposes.js'
 import yunseo from '../assets/personas/yunseo.json'
@@ -116,6 +116,19 @@ describe('OpenAI 호환 (OpenAI·Gemini)', () => {
     expect('temperature' in body).toBe(false) // 설정 안 하면 보내지 않는다
     const h = await loadHistory(personaId)
     expect(h.at(-1)).toMatchObject({ role: 'assistant', content: '안녕', provider: 'openai', model: 'big' })
+  })
+  it('대화방을 주면 그 대화방 기록만 보내고 그 대화방에 저장한다', async () => {
+    const fetchMock = vi.fn(async () => sseResponse(['data: {"choices":[{"delta":{"content":"답"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']))
+    vi.stubGlobal('fetch', fetchMock)
+    const config = { provider: 'openai', apiKey: 'k', modelLight: 'm', modelHeavy: '', temperature: null, rememberKey: true }
+    const a = await createChat(personaId, { purposeId: 'chat_daily' })
+    const b = await createChat(personaId, { purposeId: 'talk_love' })
+    await apiChat({ personaId, chatId: a.chatId, userText: '일상 이야기', config })
+    await apiChat({ personaId, chatId: b.chatId, userText: '연애 이야기', config })
+    const sent = JSON.parse(fetchMock.mock.calls[1][1].body).messages.map((m) => m.content)
+    expect(sent.join('\n')).not.toContain('일상 이야기') // 다른 대화방 기록은 섞지 않는다
+    expect((await loadHistory(personaId, a.chatId)).map((m) => m.content)).toEqual(['일상 이야기', '답'])
+    expect((await loadHistory(personaId, b.chatId)).map((m) => m.content)).toEqual(['연애 이야기', '답'])
   })
   it('config 로 다른 회사를 고르면 그 회사로 보내고 그 회사로 기록', async () => {
     const fetchMock = vi.fn(async () => sseResponse(['data: {"choices":[{"delta":{"content":"g"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']))
