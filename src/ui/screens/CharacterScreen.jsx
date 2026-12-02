@@ -1,12 +1,13 @@
 /*
- * CharacterScreen.jsx — 캐릭터 프로필 + 사용 목적 고르고 대화 시작
+ * CharacterScreen.jsx — 캐릭터 프로필 + 이어서 대화하기(대화방 목록) + 목적 고르고 새 대화 시작
  * [담당: 곽수호]
  */
 import { useState } from 'react'
 import { useNavigate, useParams, Link } from 'react-router'
 import { getPersona, deletePersona, exportPersonaJson } from '../../persona/persona.js'
+import { listChats } from '../../memory/memory.js'
 import { useApp } from '../AppContext.jsx'
-import { useAsync, downloadText } from '../hooks.js'
+import { useAsync, downloadText, timeAgo } from '../hooks.js'
 import { Page, PageHeader } from '../components/Layout.jsx'
 import { Avatar } from '../components/Avatar.jsx'
 import { providerLabel } from '../providerChoice.js'
@@ -14,12 +15,46 @@ import { AppError, errorMessage } from '../../common/errors.js'
 import { Icon } from '../components/Icons.jsx'
 import { PurposePicker } from '../components/PurposePicker.jsx'
 import { ConfirmModal } from '../components/Modal.jsx'
+import { chatUrl, chatRoomUrl, chatTitle, purposeOfChat } from '../chatLinks.js'
 
-export function chatUrl(id, purposeId, customText, baseline) {
-  const q = new URLSearchParams({ p: purposeId })
-  if (customText) q.set('c', customText)
-  if (baseline) q.set('b', '1')
-  return `/chat/${id}?${q}`
+export { chatUrl } // 예전에 여기서 가져가던 코드를 위해
+
+/** 이 캐릭터와 나눈 대화방 목록 (눌러서 이어서 하기) */
+function ChatRooms({ id }) {
+  const { dataVersion } = useApp()
+  const { data: chats } = useAsync(() => listChats(id), [id, dataVersion])
+  const rooms = (chats || []).filter((c) => c.count > 0)
+  if (!rooms.length) return null
+  return (
+    <section className="mb-8">
+      <h2 className="section-title mb-2">이어서 대화하기</h2>
+      <ul className="card divide-y divide-stone-200 overflow-hidden dark:divide-stone-800">
+        {rooms.map((c) => (
+          <li key={c.chatId}>
+            <Link to={chatRoomUrl(id, c.chatId)} className="flex items-center gap-3 px-4 py-3 transition hover:bg-stone-50 dark:hover:bg-stone-900">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="truncate font-semibold">
+                    {chatTitle(c)}
+                    {c.baseline && <span className="ml-1.5 text-xs font-normal text-amber-700 dark:text-amber-400">비교용 단순 프롬프트</span>}
+                  </p>
+                  <span className="shrink-0 text-xs text-stone-400">{timeAgo(c.updatedAt)}</span>
+                </div>
+                <p className="truncate text-sm text-stone-500 dark:text-stone-400">
+                  <span className="mr-1.5 rounded bg-stone-100 px-1.5 py-0.5 text-[11px] dark:bg-stone-800">{purposeOfChat(c).category}</span>
+                  {c.last?.role === 'user' ? '나: ' : ''}
+                  {c.last?.content}
+                </p>
+              </div>
+              <span className="shrink-0 text-stone-400" aria-hidden="true">
+                ›
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }
 
 export function CharacterScreen() {
@@ -96,8 +131,11 @@ export function CharacterScreen() {
         )}
       </section>
 
+      <ChatRooms id={id} />
+
       <section className="mb-8">
-        <h2 className="section-title mb-3">무엇을 할까요?</h2>
+        <h2 className="section-title mb-1">무엇을 할까요?</h2>
+        <p className="mb-3 text-xs text-stone-500 dark:text-stone-400">목적을 고르면 새 대화방이 열려요.</p>
         {!configured && (
           <p className="mb-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
             대화하려면 먼저{' '}

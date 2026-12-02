@@ -1,10 +1,10 @@
 // [곽수호] 화면 기본 동작 테스트 (테스트 모드)
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { App } from './App.jsx'
 import { saveConfig, saveProviderConfig, setTestMode, loadSettings } from '../common/config.js'
-import { loadHistory } from '../memory/memory.js'
+import { loadHistory, listChats, createChat, appendMessages, getChat } from '../memory/memory.js'
 import { clearLocalData } from '../storage/storage.js'
 
 function renderAt(path) {
@@ -136,6 +136,7 @@ describe('회사별 키', () => {
     // Gemini 로 바꿔서 보내기
     fireEvent.change(select, { target: { value: 'gemini' } })
     fireEvent.change(screen.getByLabelText('메시지'), { target: { value: '다시 안녕' } })
+    await waitFor(() => expect(screen.getByLabelText('보내기').disabled).toBe(false)) // 대화방 정보를 읽는 동안은 못 보냄
     fireEvent.click(screen.getByLabelText('보내기'))
     expect(await screen.findByText('제미나이 답')).toBeTruthy()
     expect(fetchMock.mock.calls[0][0]).toContain('generativelanguage.googleapis.com')
@@ -203,3 +204,138 @@ describe('회사별 키', () => {
     expect(screen.queryByText(/교차 검증/)).toBeNull()
   })
 })
+
+describe('대화방', () => {
+  const send = async (text) => {
+    fireEvent.change(await screen.findByLabelText('메시지'), { target: { value: text } })
+    await waitFor(() => expect(screen.getByLabelText('보내기').disabled).toBe(false)) // 대화방 정보를 읽는 동안은 못 보냄
+    fireEvent.click(screen.getByLabelText('보내기'))
+  }
+  /** 일상 대화방 하나에 메시지 2개를 넣어 둔다 */
+  async function seedChat() {
+    const c = await createChat('yunseo', { purposeId: 'chat_daily' })
+    await appendMessages('yunseo', [{ role: 'user', content: '예전 일상 이야기', purposeId: 'chat_daily' }, { role: 'assistant', content: '응' }], c.chatId)
+    return c.chatId
+  }
+
+  it('새 대화는 첫 메시지 때 대화방이 생기고, 같은 화면에서 보내면 같은 대화방에 이어진다', async () => {
+    saveConfig({ provider: 'test' })
+    renderAt('/chat/yunseo?p=chat_daily')
+    await screen.findByLabelText('메시지')
+    expect(await listChats('yunseo')).toEqual([]) // 열기만 해서는 빈 대화방이 생기지 않는다
+    await send('안녕')
+    expect(await screen.findByText(/테스트 모드라서/)).toBeTruthy()
+    // 대화방 주소로 바뀐 뒤에도 대화 화면에 그대로 있어야 한다 (예전엔 "없는 대화방"으로 착각해 프로필로 튕김)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByText('무엇을 할까요?')).toBeNull()
+    expect(screen.getByText('안녕')).toBeTruthy()
+    await send('또 안녕')
+    await waitFor(async () => expect((await listChats('yunseo'))[0]?.count).toBe(4))
+    const chats = await listChats('yunseo')
+    expect(chats).toHaveLength(1)
+    expect(chats[0].purposeId).toBe('chat_daily')
+  })
+
+  it('목적을 바꾸고 "새 대화로 시작"하면 대화방이 따로 생긴다 (기록이 섞이지 않음)', async () => {
+    saveConfig({ provider: 'test' })
+    const first = await seedChat()
+    renderAt(`/chat/yunseo/${first}`)
+    expect(await screen.findByText('예전 일상 이야기')).toBeTruthy()
+    fireEvent.click(screen.getByTitle('목적 바꾸기'))
+    fireEvent.click(await screen.findByRole('tab', { name: '상담' }))
+    fireEvent.click(screen.getByText('연애 상담'))
+    expect(await screen.findByText('이 대화에서 이어서 할까요?')).toBeTruthy()
+    fireEvent.click(screen.getByText('새 대화로 시작'))
+    await waitFor(() => expect(screen.queryByText('예전 일상 이야기')).toBeNull())
+    await send('고민이 있어')
+    await screen.findByText(/테스트 모드라서/)
+    await waitFor(async () => expect(await listChats('yunseo')).toHaveLength(2))
+    const love = (await listChats('yunseo')).find((c) => c.purposeId === 'talk_love')
+    expect((await loadHistory('yunseo', love.chatId))[0].content).toBe('고민이 있어')
+    expect((await loadHistory('yunseo', first)).map((m) => m.content)).toEqual(['예전 일상 이야기', '응'])
+  })
+
+  it('목적을 바꾸고 "이어서 하기"면 같은 대화방의 목적만 바뀐다', async () => {
+    saveConfig({ provider: 'test' })
+    const first = await seedChat()
+    renderAt(`/chat/yunseo/${first}`)
+    await screen.findByText('예전 일상 이야기')
+    fireEvent.click(screen.getByTitle('목적 바꾸기'))
+    fireEvent.click(await screen.findByRole('tab', { name: '학습' }))
+    fireEvent.click(screen.getByText('수학 공부'))
+    fireEvent.click(await screen.findByText('이어서 하기'))
+    await waitFor(async () => expect((await getChat('yunseo', first)).purposeId).toBe('study_math'))
+    expect(screen.getByText('예전 일상 이야기')).toBeTruthy()
+    expect(await listChats('yunseo')).toHaveLength(1)
+  })
+
+  it('캐릭터 화면과 대화 목록에 대화방이 따로 보이고, 눌러서 이어서 할 수 있다', async () => {
+    const first = await seedChat()
+    const love = await createChat('yunseo', { purposeId: 'talk_love' })
+    await appendMessages('yunseo', [{ role: 'user', content: '연애 고민', purposeId: 'talk_love' }], love.chatId)
+    await createChat('yunseo', { purposeId: 'study_math' }) // 빈 대화방은 목록에 안 보임
+    renderAt('/characters/yunseo')
+    const rooms = within((await screen.findByText('이어서 대화하기')).closest('section'))
+    // 메시지가 있는 대화방 2개만 (빈 대화방 제외). 순서는 최근 순이라 같은 시각이면 바뀔 수 있어 정렬해서 비교
+    expect(rooms.getAllByRole('link').map((a) => a.getAttribute('href')).sort()).toEqual([`/chat/yunseo/${first}`, `/chat/yunseo/${love.chatId}`].sort())
+    expect(rooms.getByText('연애 상담')).toBeTruthy()
+    fireEvent.click(rooms.getByText('일상 대화'))
+    expect(await screen.findByText('예전 일상 이야기')).toBeTruthy() // 그 대화방으로 들어감
+    cleanup()
+    renderAt('/chats')
+    expect(await screen.findByText('연애 상담')).toBeTruthy()
+    expect(screen.getByText('일상 대화')).toBeTruthy() // 같은 캐릭터라도 대화방마다 한 줄
+  })
+
+  it('대화방 이름 바꾸기와 이 대화방만 지우기', async () => {
+    saveConfig({ provider: 'test' })
+    const first = await seedChat()
+    const other = await createChat('yunseo', { purposeId: 'talk_love' })
+    await appendMessages('yunseo', [{ role: 'user', content: '남는 대화' }], other.chatId)
+    renderAt(`/chat/yunseo/${first}`)
+    await screen.findByText('예전 일상 이야기')
+    fireEvent.click(screen.getByLabelText('대화방 이름 바꾸기'))
+    fireEvent.change(await screen.findByLabelText('새 이름'), { target: { value: '주말 이야기' } })
+    fireEvent.click(screen.getByText('저장'))
+    expect(await screen.findByText(/주말 이야기/)).toBeTruthy()
+    expect((await getChat('yunseo', first)).title).toBe('주말 이야기')
+    fireEvent.click(screen.getByLabelText('이 대화방 지우기'))
+    fireEvent.click(await screen.findByText('지우기'))
+    expect(await screen.findByText('무엇을 할까요?')).toBeTruthy() // 캐릭터 화면으로
+    expect((await listChats('yunseo')).map((c) => c.chatId)).toEqual([other.chatId])
+  })
+
+  it('첫 답을 받는 중에 화면을 떠나면 다시 끌고 오지 않고, 저장된 게 없으면 빈 대화방을 남기지 않는다', async () => {
+    saveConfig({ provider: 'test' })
+    const { testOptions } = await import('../api/providers/test.js')
+    testOptions.chunkDelayMs = 30 // 답이 천천히 오게
+    try {
+      renderAt('/chat/yunseo?p=chat_daily')
+      await send('안녕')
+      await screen.findByText(/더미/) // 답의 앞부분이 오기 시작한 뒤
+      fireEvent.click(screen.getByLabelText('뒤로')) // 다 받기 전에 떠남 (받은 부분은 "…(중단됨)"으로 저장됨)
+      expect(await screen.findByText('무엇을 할까요?')).toBeTruthy()
+      await new Promise((r) => setTimeout(r, 300))
+      expect(screen.getByText('무엇을 할까요?')).toBeTruthy() // 대화 화면으로 다시 끌려가지 않음
+      // 멈춘 시점까지 받은 글이 있으면 대화방이 남고, 없으면 지운다 → 어느 쪽이든 빈 대화방은 없다
+      for (const c of await listChats('yunseo')) expect(c.count).toBeGreaterThan(0)
+    } finally {
+      testOptions.chunkDelayMs = 0
+    }
+  })
+
+  it('비교용 단순 프롬프트 대화방은 목록에서 다시 열어도 비교 모드로 이어진다', async () => {
+    saveConfig({ provider: 'test' })
+    renderAt('/chat/yunseo?p=chat_daily&b=1')
+    await send('안녕')
+    expect(await screen.findByText(/비교용 단순 프롬프트 \/ 이전 대화 0개/)).toBeTruthy() // 더미 답변에 방식이 적힘
+    const [room] = await listChats('yunseo')
+    expect(room.baseline).toBe(true)
+    cleanup()
+    renderAt(`/chat/yunseo/${room.chatId}`) // 주소에 b=1 이 없어도
+    expect(await screen.findByText(/일상 대화 · 비교용 단순 프롬프트/)).toBeTruthy()
+    await send('다시')
+    expect(await screen.findByText(/비교용 단순 프롬프트 \/ 이전 대화 2개/)).toBeTruthy() // 보낼 때도 비교 방식
+  })
+})
+
