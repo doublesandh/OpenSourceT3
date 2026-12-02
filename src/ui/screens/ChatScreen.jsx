@@ -166,6 +166,7 @@ export function ChatScreen() {
     if (!text || busy || roomLoading) return
     // AI 연결이 없으면 대화방을 만들거나 입력을 지우지 않고 바로 알린다
     if (!provider) return toastError(new AppError(ErrCode.NOT_CONFIGURED, 'AI 연결 필요'))
+    const prevCount = chatId ? messages.length : 0 // 보내기 전 저장된 메시지 수 (내 메시지가 저장됐는지 볼 때)
     setInput('')
     setMessages((m) => [...m, { role: 'user', content: text, at: Date.now() }])
     setStreaming('')
@@ -184,7 +185,8 @@ export function ChatScreen() {
         baseline,
         signal: ctrl.signal,
         config: configFor(provider, settings), // 위에서 고른 회사로 보낸다
-        onChunk: (c) => setStreaming((s) => (s ?? '') + c),
+        // 다른 대화방으로 옮긴 뒤에 늦게 온 조각은 새 대화방 화면에 쓰지 않는다
+        onChunk: (c) => keyRef.current === startKey && setStreaming((s) => (s ?? '') + c),
       })
     } catch (err) {
       if (!isAbortError(err)) toastError(err)
@@ -194,12 +196,13 @@ export function ChatScreen() {
       const created = cid && cid !== chatId
       // 새로 만든 대화방에 아무것도 저장되지 않았으면(바로 멈춤·오류) 지운다 → 목록에 안 보이는 빈 대화방이 남지 않게
       if (created && saved.length === 0) await clearHistory(id, cid).catch(() => {})
-      if (mountedRef.current) setStreaming(null)
-      // 그사이 화면을 떠났거나 다른 대화방으로 옮겼으면 기록·주소를 건드리지 않는다 (사용자를 다시 끌고 오지 않게)
+      // 그사이 화면을 떠났거나 다른 대화방으로 옮겼으면 기록·주소·받는 중 표시를 건드리지 않는다
+      // (사용자를 다시 끌고 오지 않게, 새 대화방에서 받고 있는 답을 지우지 않게 — 옮길 때 이미 정리됨)
       if (mountedRef.current && keyRef.current === startKey) {
+        setStreaming(null)
         setMessages(saved)
         // 답이 오기 전에 실패해서 내 메시지가 저장되지 않았으면 입력칸에 돌려놓는다 (쓴 글이 사라지지 않게)
-        const sentSaved = [...saved].reverse().find((m) => m.role === 'user')?.content === text
+        const sentSaved = saved.length > prevCount
         if (!sentSaved) setInput((cur) => cur || text)
         const reply = saved.at(-1)
         if (sentSaved && reply?.role === 'assistant') setAnnounce(`${name}의 답: ${reply.content.slice(0, 200)}`)

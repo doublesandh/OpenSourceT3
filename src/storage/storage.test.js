@@ -45,6 +45,15 @@ describe('대화방 단위로 합치기', () => {
     expect(m.deletedChats.map((d) => d.id).sort()).toEqual(['gone', 'reused'])
   })
 
+  it('어느 쪽을 먼저 넣어도 같은 결과 (동기화 때마다 다시 올리지 않게)', () => {
+    const room = (id, createdAt) => ({ id, messages: [], createdAt, updatedAt: createdAt })
+    const a = { personaId: 'p', chats: [room('x', 1), room('y', 2)], deletedChats: [{ id: 'd1', at: 5 }] }
+    const b = { personaId: 'p', chats: [room('x', 1), room('z', 3)], deletedChats: [{ id: 'd2', at: 5 }] }
+    const ab = mergeConversations(a, b)
+    const ba = mergeConversations(b, a)
+    expect(JSON.stringify([ab.chats, ab.deletedChats])).toBe(JSON.stringify([ba.chats, ba.deletedChats]))
+  })
+
   it('예전 모양 기록도 첫 대화방으로 합친다', () => {
     const old = { personaId: 'p', messages: [{ role: 'user', content: '예전', at: 1 }], updatedAt: 1 }
     const now = { personaId: 'p', chats: [{ id: 'chat_new', messages: [], createdAt: 2, updatedAt: 2 }] }

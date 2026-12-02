@@ -68,17 +68,22 @@ export function mergeConversations(a, b) {
     const old = byId.get(c.id)
     if (!old || (c.updatedAt || 0) > (old.updatedAt || 0)) byId.set(c.id, c)
   }
-  const chats = [...byId.values()].filter((c) => !(deleted.has(c.id) && deleted.get(c.id) >= (c.updatedAt || 0)))
+  // 순서를 정해 둔다 (만든 순서·id): 어느 쪽을 먼저 넣었든 결과가 같아야 동기화 때마다 다시 올리지 않는다
+  const chats = [...byId.values()]
+    .filter((c) => !(deleted.has(c.id) && deleted.get(c.id) >= (c.updatedAt || 0)))
+    .sort((x, y) => (x.createdAt || 0) - (y.createdAt || 0) || String(x.id).localeCompare(String(y.id)))
   const deletedChats = [...deleted]
     .map(([id, at]) => ({ id, at }))
-    .sort((x, y) => y.at - x.at)
+    .sort((x, y) => y.at - x.at || x.id.localeCompare(y.id))
     .slice(0, MAX_DELETED)
   return { personaId: a.personaId || b.personaId, chats, deletedChats, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0) }
 }
 
-/** 두 기록이 내용(대화방·지운 기록)까지 같은지 — 합친 결과를 다시 저장할 필요가 있는지 볼 때 */
+/** 두 기록이 내용(대화방·지운 기록)까지 같은지 — 합친 결과를 다시 저장할 필요가 있는지 볼 때 (순서는 따지지 않음) */
+const sortedById = (list) => [...list].sort((a, b) => String(a.id).localeCompare(String(b.id)))
 const sameConversation = (x, y) =>
-  JSON.stringify([chatsOfRecord(x), x?.deletedChats || []]) === JSON.stringify([chatsOfRecord(y), y?.deletedChats || []])
+  JSON.stringify([sortedById(chatsOfRecord(x)), sortedById(x?.deletedChats || [])]) ===
+  JSON.stringify([sortedById(chatsOfRecord(y)), sortedById(y?.deletedChats || [])])
 
 let activeUserId = null
 
@@ -135,7 +140,11 @@ function makeStore(store, keyName, merge) {
           const remote = await cloud.get(store, rec[keyName])
           if (remote) {
             const merged = { ...merge(rec, remote), updatedAt: rec.updatedAt }
-            if (!sameConversation(merged, rec)) await db.put(current(), store, merged)
+            if (!sameConversation(merged, rec)) {
+              // 계정에서 받는 사이 이 기기에 또 저장됐을 수 있다 → 지금 기록과 한 번 더 합쳐서 저장 (방금 저장한 걸 덮지 않게)
+              const latest = await db.get(current(), store, rec[keyName])
+              await db.put(current(), store, latest ? { ...merge(latest, merged), updatedAt: Math.max(latest.updatedAt || 0, rec.updatedAt) } : merged)
+            }
             rec = merged
           }
         }

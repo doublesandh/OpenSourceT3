@@ -349,6 +349,20 @@ describe('대화방', () => {
     await waitFor(async () => expect(await listChats('yunseo')).toEqual([]))
   })
 
+  it('같은 글을 두 번 보내서 두 번째가 실패해도 입력칸에 돌려놓는다', async () => {
+    saveProviderConfig('openai', { apiKey: 'sk-bad', modelLight: 'gpt-light' })
+    setTestMode(true)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: 'bad key' } }), { status: 401 })))
+    renderAt('/chat/yunseo?p=chat_daily')
+    fireEvent.change(await screen.findByLabelText('대화할 AI 회사'), { target: { value: 'test' } })
+    await send('안녕')
+    await screen.findByText(/테스트 모드라서/)
+    await waitFor(() => expect(screen.getByLabelText('이 대화방 지우기')).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('대화할 AI 회사'), { target: { value: 'openai' } })
+    await send('안녕') // 같은 글, 이번엔 키 오류
+    await waitFor(() => expect(screen.getByLabelText('메시지').value).toBe('안녕'))
+  })
+
   it('AI 연결이 없으면 보내기 전에 알리고 입력을 지우지 않는다', async () => {
     renderAt('/chat/yunseo?p=chat_daily')
     fireEvent.change(await screen.findByLabelText('메시지'), { target: { value: '안녕' } })
