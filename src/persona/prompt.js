@@ -8,7 +8,7 @@
  *
  * TODO(손석현):
  *   [ ] 행동 원칙 고르기를 단어 겹침 대신 더 똑똑하게 (예: 저비용 모델로 관련도 판단)
- *   [ ] 성격 특성끼리 모순될 때 상황에 따라 고르는 규칙 (제안서 "모순 요소는 맥락에 따라 선택")
+ *   [x] 성격 특성끼리 모순될 때 상황에 따라 고르는 규칙 (제안서 "모순 요소는 맥락에 따라 선택") — 한 줄 지시로 1차 반영
  */
 
 const MAX_TRAITS = 6
@@ -67,6 +67,8 @@ export function buildPersonaPrompt(persona, purpose, userText) {
     .slice(0, MAX_TRAITS)
   if (traits.length) {
     lines.push(`\n[성격] ${traits.map((t) => (strengthWord(t.strength) ? `${t.name}(${strengthWord(t.strength)})` : t.name)).join(', ')}`)
+    // 제안서: "서로 모순되는 요소들은 맥락에 따라 선택적으로 사용한다"
+    if (traits.length > 1) lines.push('성격끼리 부딪치는 상황에서는 지금 상황과 대화 목적에 더 맞는 쪽을 따른다.')
   }
   if (pers.values?.length) lines.push(`[가치관] ${pers.values.join(', ')}`)
 

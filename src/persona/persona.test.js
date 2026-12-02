@@ -52,6 +52,12 @@ describe('형식 검사', () => {
 })
 
 describe('대화용 설명문', () => {
+  it('성격이 둘 이상이면 부딪칠 때 고르는 규칙을 넣는다 (제안서: 모순 요소는 맥락에 따라)', () => {
+    expect(buildPersonaPrompt(yunseo, null, '')).toContain('성격끼리 부딪치는 상황')
+    const one = { ...yunseo, personality: { ...yunseo.personality, traits: [yunseo.personality.traits[0]] } }
+    expect(buildPersonaPrompt(one, null, '')).not.toContain('성격끼리 부딪치는 상황')
+  })
+
   it('학습·실무 목적에서만 전문성을 넣는다', () => {
     const study = buildPersonaPrompt(yunseo, { use_expertise: true }, '')
     const chat = buildPersonaPrompt(yunseo, { use_expertise: false }, '')
@@ -99,10 +105,30 @@ describe('저장·삭제·가져오기', () => {
   })
   it('샘플은 처음 한 번만', async () => {
     await ensureSamples()
-    expect((await listPersonas()).map((r) => r.id)).toEqual(['yunseo'])
+    expect((await listPersonas()).map((r) => r.id).sort()).toEqual(['hangyeol', 'yunseo'])
     await deletePersona('yunseo')
+    await deletePersona('hangyeol')
     await ensureSamples()
     expect(await listPersonas()).toHaveLength(0)
+  })
+
+  it('나중에 추가된 샘플은 이미 쓰던 사람에게도 한 번 들어간다 (윤서는 다시 안 생김)', async () => {
+    localStorage.setItem('ost3.samplesSeeded.guest', '1') // 예전 표시: 윤서만 넣었던 때
+    await savePersona(yunseo) // 사용자가 만든 캐릭터가 이미 있음
+    await ensureSamples()
+    const ids = (await listPersonas()).map((r) => r.id)
+    expect(ids).toContain('hangyeol')
+    expect(ids).not.toContain('yunseo')
+    await deletePersona('hangyeol')
+    await ensureSamples()
+    expect((await listPersonas()).map((r) => r.id)).not.toContain('hangyeol')
+  })
+
+  it('샘플은 모두 자체 창작이고 형식 검사를 통과한다', async () => {
+    for (const p of [yunseo, (await import('../assets/personas/hangyeol.json')).default]) {
+      expect(p.character.source).toBe('자체 창작')
+      expect(validatePersona(p).ok).toBe(true)
+    }
   })
 })
 

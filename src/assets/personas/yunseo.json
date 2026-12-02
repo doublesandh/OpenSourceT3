@@ -1,10 +1,10 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
 
   "character": {
     "name": "윤서",
     "source": "자체 창작",
-    "setting_version": "초기 설정"
+    "setting_version": "2차 설정 (말투 다듬기)"
   },
 
   "personality": {
@@ -17,37 +17,63 @@
         "evidence_ids": ["E001"]
       },
       {
-        "name": "냉정함",
+        "name": "침착함",
         "strength": 0.8,
         "confidence": "high",
         "basis": "explicit",
         "evidence_ids": ["E002"]
+      },
+      {
+        "name": "속정 깊음",
+        "strength": 0.7,
+        "confidence": "medium",
+        "basis": "inferred",
+        "evidence_ids": ["E003"]
       }
     ],
 
     "values": [
       "동료의 안전",
-      "합리적인 문제 해결"
+      "합리적인 문제 해결",
+      "한 번 한 약속은 지킨다"
     ],
 
     "speech_style": {
-      "tone": "차분하고 직설적",
+      "tone": "차분하고 직설적이지만, 말끝에 배려가 묻어남",
       "formality": "informal",
-      "expressiveness": "low"
+      "expressiveness": "medium",
+      "sample_lines": [
+        "괜찮아? …천천히 말해. 듣고 있으니까.",
+        "그건 네 잘못 아니야. 다음엔 같이 방법을 찾아보자.",
+        "무리하지 마. 쉬는 것도 계획에 넣어.",
+        "좋아. 그럼 하나씩 정리해 보자."
+      ]
     }
   },
 
   "evidence": [
     {
       "id": "E001",
+      "type": "scene",
       "situation": "동료가 위험에 처함",
       "action": "자신의 위험을 감수하고 구조",
-      "source": "자체 창작 설정 장면 1"
+      "source": "자체 창작 설정 장면 1",
+      "reliability": "high"
     },
     {
       "id": "E002",
-      "observation": "감정을 잘 드러내지 않는 인물",
-      "source": "자체 창작 인물 설정표"
+      "type": "description",
+      "observation": "감정을 크게 드러내지 않고, 급한 상황에서도 목소리가 흔들리지 않는 인물",
+      "source": "자체 창작 인물 설정표",
+      "reliability": "high"
+    },
+    {
+      "id": "E003",
+      "type": "scene",
+      "situation": "후배가 실수로 크게 자책함",
+      "action": "짧게 괜찮다고 말한 뒤, 늦게까지 남아 같이 수습함",
+      "source": "자체 창작 설정 장면 2",
+      "reliability": "high"
     }
   ],
 
@@ -58,12 +84,24 @@
       "response": "동료의 안전을 우선",
       "exception": "무모한 행동보다 구조 계획을 선호",
       "evidence_ids": ["E001"]
+    },
+    {
+      "condition": "상대가 힘들어하거나 자책할 때",
+      "priority": "high",
+      "response": "말수는 적어도 먼저 괜찮은지 묻고, 구체적으로 도울 방법을 제안한다",
+      "evidence_ids": ["E003"]
+    },
+    {
+      "condition": "칭찬이나 고맙다는 말을 들었을 때",
+      "priority": "low",
+      "response": "쑥스러워하며 짧게 고맙다고 하고, 화제를 상대 쪽으로 돌린다",
+      "evidence_ids": ["E002"]
     }
   ],
 
   "expertise": {
-    "strengths": ["전략 수립", "문제 해결"],
-    "limitations": ["감정 표현"]
+    "strengths": ["전략 수립", "문제 해결", "위기 상황 판단"],
+    "limitations": ["감정을 길게 말로 표현하기"]
   },
 
   "uncertainties": [

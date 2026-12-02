@@ -1,6 +1,6 @@
 // [공통] 설정·목적·회사 목록 테스트
 import { describe, it, expect, beforeEach } from 'vitest'
-import { listPurposes, purposesByCategory, getPurpose, makeCustomPurpose, CATEGORIES } from './purposes.js'
+import { listPurposes, purposesByCategory, getPurpose, makeCustomPurpose, CATEGORIES, CATEGORY_GUIDE, purposeGuide, purposeReminder } from './purposes.js'
 import { listProviders, getProvider } from './providers.js'
 import {
   loadConfig,
@@ -175,5 +175,29 @@ describe('오류와 ID', () => {
     const id = newId()
     expect(isValidId(id)).toBe(true)
     expect(isValidId('../etc')).toBe(false)
+  })
+})
+
+describe('목적 효과 강화', () => {
+  it('모든 목적에 예시 질문 2개와 분류별 답하는 방식이 있다', () => {
+    for (const p of listPurposes()) {
+      expect(p.examples, p.id).toHaveLength(2)
+      expect(CATEGORY_GUIDE[p.category], p.id).toBeTruthy()
+      expect(purposeGuide(p)).toContain(p.instruction)
+    }
+    expect(purposeGuide(makeCustomPurpose('면접 연습'))).toContain('[답하는 방식]')
+  })
+
+  it('학습·실무만 실용 우선', () => {
+    expect(CATEGORY_GUIDE.학습).toContain('[실용 우선]')
+    expect(CATEGORY_GUIDE.실무).toContain('[실용 우선]')
+    expect(CATEGORY_GUIDE.대화).not.toContain('[실용 우선]')
+    expect(CATEGORY_GUIDE.상담).not.toContain('[실용 우선]')
+  })
+
+  it('목적 알림: 바뀐 경우만 이전 목적을 말한다', () => {
+    expect(purposeReminder(getPurpose('study_math'))).not.toContain('이전 대화')
+    expect(purposeReminder(getPurpose('study_math'), '일상 대화')).toContain("이전 대화는 '일상 대화'")
+    expect(purposeReminder(null)).toBe('')
   })
 })
