@@ -19,6 +19,7 @@
 import { AppError, ErrCode } from '../common/errors.js'
 import { loadConfig, isConfigured, modelForTier } from '../common/config.js'
 import { getProvider } from '../common/providers.js'
+import { getPurpose, purposeGuide, purposeReminder } from '../common/purposes.js'
 import { getPersona, buildPersonaPrompt, buildBaselinePrompt } from '../persona/persona.js'
 import { loadHistory, appendMessages, recentMessages, getChat } from '../memory/memory.js'
 import { openaiCompat } from './providers/openaiCompat.js'
@@ -64,8 +65,35 @@ function postProcess(text) {
  */
 export function buildSystemPrompt({ characterPrompt, purpose }) {
   const parts = [SAFETY_PROMPT, characterPrompt]
-  if (purpose?.instruction) parts.push(`[이번 대화의 목적: ${purpose.name}]\n${purpose.instruction}`)
+  const guide = purposeGuide(purpose)
+  if (guide) parts.push(`[이번 대화의 목적: ${purpose.name}]\n${guide}`)
   return parts.filter(Boolean).join('\n\n')
+}
+
+/** 이전 대화가 이만큼 쌓이면 마지막 메시지 앞에 목적을 다시 알린다 (기록에 묻혀 목적이 흐려지지 않게) */
+export const REMIND_AFTER = 6
+
+/**
+ * AI에게 보낼 대화 메시지 만들기: 최근 대화 + 이번 입력.
+ * 대화가 길거나(REMIND_AFTER 이상) 직전 대화와 목적이 다르면 이번 입력 앞에 목적 알림을 붙인다.
+ * 알림은 보낼 때만 붙고 대화 기록에는 저장하지 않는다. (세 회사 모두 같은 모양으로 받도록 사용자 메시지 앞에 붙인다)
+ * @param {Array<{role, content, purposeId?}>} history  이 대화방의 최근 기록
+ * @param {object|null} purpose
+ * @param {string} text  이번 입력
+ */
+export function buildChatMessages(history, purpose, text) {
+  const list = Array.isArray(history) ? history : []
+  const msgs = list.map(({ role, content }) => ({ role, content }))
+  let content = text
+  if (purpose) {
+    const prevId = [...list].reverse().find((m) => m.purposeId)?.purposeId
+    const changed = !!prevId && prevId !== purpose.id
+    if (changed || list.length >= REMIND_AFTER) {
+      const prevName = changed ? getPurpose(prevId)?.name || '다른 목적' : ''
+      content = `${purposeReminder(purpose, prevName)}\n\n${text}`
+    }
+  }
+  return [...msgs, { role: 'user', content }]
 }
 
 /**
@@ -102,8 +130,8 @@ export async function apiChat({ personaId, chatId, purpose = null, userText, bas
   const characterPrompt = baseline ? buildBaselinePrompt(record.persona) : buildPersonaPrompt(record.persona, purpose, text)
   const system = buildSystemPrompt({ characterPrompt, purpose })
 
-  const history = recentMessages(await loadHistory(personaId, chatId)).map(({ role, content }) => ({ role, content }))
-  const messages = [...history, { role: 'user', content: text }]
+  const history = recentMessages(await loadHistory(personaId, chatId))
+  const messages = buildChatMessages(history, purpose, text)
 
   let received = ''
   const purposeId = purpose?.id ?? null

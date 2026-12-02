@@ -363,6 +363,14 @@ describe('대화방', () => {
     await waitFor(() => expect(screen.getByLabelText('메시지').value).toBe('안녕'))
   })
 
+  it('대화 첫 화면: 목적 설명과 예시 질문, 누르면 입력칸에 채운다', async () => {
+    setTestMode(true)
+    renderAt('/chat/yunseo?p=study_exam')
+    await screen.findByText('요점 정리, 예상 문제, 암기 점검')
+    fireEvent.click(screen.getByRole('button', { name: '시험이 일주일 남았는데 공부 계획 좀 세워 줘' }))
+    expect(screen.getByLabelText('메시지').value).toBe('시험이 일주일 남았는데 공부 계획 좀 세워 줘')
+  })
+
   it('AI 연결이 없으면 보내기 전에 알리고 입력을 지우지 않는다', async () => {
     renderAt('/chat/yunseo?p=chat_daily')
     fireEvent.change(await screen.findByLabelText('메시지'), { target: { value: '안녕' } })

@@ -15,7 +15,7 @@
 
 ## 예시
 
-`src/assets/personas/yunseo.json` 참고 (팀 회의에서 정한 1.0 초안 그대로. 1.1 검사도 통과).
+`src/assets/personas/yunseo.json`(팀 회의 1.0 초안에서 말투를 다듬어 1.1로), `hangyeol.json` 참고. 샘플은 모두 자체 창작.
 
 ## 필드
 

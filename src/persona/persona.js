@@ -16,6 +16,7 @@ import { validatePersona, emptyPersona, SCHEMA_VERSION } from './schema.js'
 import { buildPersonaPrompt, buildBaselinePrompt } from './prompt.js'
 import { generateFromSearch, generateFromText } from './generate.js'
 import yunseo from '../assets/personas/yunseo.json'
+import hangyeol from '../assets/personas/hangyeol.json'
 
 export { validatePersona, emptyPersona, SCHEMA_VERSION, buildPersonaPrompt, buildBaselinePrompt }
 
@@ -94,20 +95,41 @@ export async function createPersonaFromText({ name, source, text, onProgress, si
 }
 
 /**
- * 처음 쓰는 사람에게 샘플 캐릭터(자체 창작 '윤서') 넣어 주기. 한 번만 넣는다 (지워도 다시 안 생김).
+ * 샘플 캐릭터 (모두 자체 창작). 새 샘플은 여기에 추가한다.
+ *   onlyIfEmpty: 캐릭터가 하나도 없을 때만 넣는다 (윤서: 처음부터 있던 규칙 그대로)
+ */
+const SAMPLES = [
+  { id: 'yunseo', persona: yunseo, onlyIfEmpty: true },
+  { id: 'hangyeol', persona: hangyeol },
+]
+
+/**
+ * 샘플 캐릭터 넣기. 샘플마다 이 브라우저(사용자별)에서 한 번만 넣는다 → 지워도 다시 안 생긴다.
+ * 넣은 샘플 id 목록을 기억해서, 나중에 추가된 샘플은 이미 쓰던 사람에게도 한 번 들어간다.
+ * 이미 있는 샘플은 덮어쓰지 않는다 (사용자가 고쳤을 수 있으므로).
  */
 export async function ensureSamples() {
   const flag = `ost3.samplesSeeded.${getActiveUser() || 'guest'}`
+  let seeded = []
   try {
-    if (globalThis.localStorage?.getItem(flag)) return
+    const raw = globalThis.localStorage?.getItem(flag)
+    // 예전 값 '1' = 윤서만 넣었던 때
+    seeded = raw === '1' ? ['yunseo'] : JSON.parse(raw || '[]')
+    if (!Array.isArray(seeded)) seeded = []
   } catch {
-    /* 저장소 접근 불가면 그냥 진행 */
+    seeded = []
   }
-  if (!(await personasStore.get('yunseo')) && (await personasStore.list()).length === 0) {
-    await savePersona(yunseo, { id: 'yunseo', origin: 'sample' })
+  const todo = SAMPLES.filter((s) => !seeded.includes(s.id))
+  if (!todo.length) return
+  const empty = (await personasStore.list()).length === 0 // 샘플을 넣기 전에 한 번만 본다
+  for (const s of todo) {
+    if (!(await personasStore.get(s.id)) && (!s.onlyIfEmpty || empty)) {
+      await savePersona(s.persona, { id: s.id, origin: 'sample' })
+    }
+    seeded.push(s.id)
   }
   try {
-    globalThis.localStorage?.setItem(flag, '1')
+    globalThis.localStorage?.setItem(flag, JSON.stringify(seeded))
   } catch {
     /* 무시 */
   }

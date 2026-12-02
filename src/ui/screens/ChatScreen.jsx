@@ -347,7 +347,26 @@ export function ChatScreen() {
             <div className="py-10 text-center text-sm text-stone-500 dark:text-stone-400">
               <Avatar name={name} size="lg" className="mx-auto mb-3" />
               <p className="font-semibold text-stone-700 dark:text-stone-200">{name}와(과) “{purpose.name}” 대화를 시작해 보세요.</p>
-              <p className="mt-1 text-xs">*별표*로 감싸면 행동이나 상황 묘사로 표시돼요.</p>
+              {purpose.id !== CUSTOM_PURPOSE_ID && purpose.description && <p className="mt-1">{purpose.description}</p>}
+              {/* 예시 질문: 누르면 입력칸에 채운다 (바로 보내지 않아 고쳐서 보낼 수 있게) */}
+              {purpose.examples?.length > 0 && (
+                <div className="mx-auto mt-4 flex max-w-xl flex-wrap justify-center gap-2">
+                  {purpose.examples.map((ex) => (
+                    <button
+                      key={ex}
+                      type="button"
+                      className="rounded-full border border-stone-300 bg-white px-3 py-1.5 text-sm text-stone-700 hover:border-brand-500 hover:text-brand-700 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200 dark:hover:border-brand-400 dark:hover:text-brand-300"
+                      onClick={() => {
+                        setInput(ex)
+                        inputRef.current?.focus()
+                      }}
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="mt-4 text-xs">*별표*로 감싸면 행동이나 상황 묘사로 표시돼요.</p>
             </div>
           )}
           {messages.map((m, i) => (

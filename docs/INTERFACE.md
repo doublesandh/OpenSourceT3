@@ -49,7 +49,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | | `saveConfig(cfg)` | 예전 방식: 회사 하나 저장 + 그 회사를 "지금 고른 회사"로 |
 | | `clearApiKey(providerId?)`, `isConfigured(cfg)`, `modelForTier(cfg, 'light'\|'heavy')` | `clearApiKey()` 는 모든 회사 키 |
 | `providers.js` | `listProviders()`, `getProvider(id)`, `TEST_PROVIDER` | AI 회사 목록 (+ 테스트 모드) |
-| `purposes.js` | `listPurposes()`, `purposesByCategory()`, `getPurpose(id, customText?)`, `makeCustomPurpose(text)` | 사용 목적 |
+| `purposes.js` | `listPurposes()`, `purposesByCategory()`, `getPurpose(id, customText?)`, `makeCustomPurpose(text)`, `purposeGuide(purpose)`, `purposeReminder(purpose, prevName?)`, `CATEGORY_GUIDE` | 사용 목적. `purposeGuide` = 목적 지시 + 분류별 답하는 방식·범위 밖 처리(학습·실무는 실용 우선) |
 | | `CATEGORIES`, `CUSTOM_PURPOSE_ID`, `CRISIS_NOTICE` | |
 | `auth.js` | `isCloudEnabled()`, `signInWithGoogle()`, `signOut()`, `getCurrentUser()`, `onAuthChange(cb)` → 해제 함수 | 구글 로그인 (Supabase 설정 없으면 꺼짐) |
 | `ids.js` | `newId(prefix)`, `isValidId(id)` | ID 규칙: 영문 소문자·숫자·`_` |
@@ -62,7 +62,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 { current: 마지막에 고른 회사, providers: { openai: { apiKey, modelLight, modelHeavy }, ... }, temperature, rememberKey, testMode }
 
 /** Purpose (purposes.json) */
-{ id, name, category: '학습'|'실무'|'상담'|'대화'|'기타', tier: 'light'|'heavy', use_expertise, crisis_notice, description, instruction }
+{ id, name, category: '학습'|'실무'|'상담'|'대화'|'기타', tier: 'light'|'heavy', use_expertise, crisis_notice, description, instruction, examples?: string[] }  // examples: 대화 첫 화면 예시 질문
 ```
 
 ## 4. api/ — 오승민
@@ -74,7 +74,8 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | `apiSearch({ query, system?, signal?, config? })` | `Promise<{ text, sources: [{title, url}] }>` | AI 회사 내장 웹 검색 (고성능 모델) |
 | `apiListModels(config?)` | `Promise<string[]>` | 이 키로 쓸 수 있는 모델 (요금 없음) |
 | `apiTestConnection(config?)` | `Promise<true>` | 키 확인 |
-| `buildSystemPrompt({ characterPrompt, purpose })` | `string` | 안전 지시문이 항상 맨 앞 |
+| `buildSystemPrompt({ characterPrompt, purpose })` | `string` | 안전 지시문 → 캐릭터 설명 → 목적(`purposeGuide`). 안전 지시문이 항상 맨 앞 |
+| `buildChatMessages(history, purpose, text)` | `Array<{role, content}>` | 보낼 메시지. 기록이 `REMIND_AFTER`(6)개 이상이거나 직전 목적과 다르면 이번 입력 앞에 목적 알림(저장 안 함) |
 | `SAFETY_PROMPT` | `string` | 고정 안전 지시문 (약화·끄기 금지) |
 
 회사별 차이는 `api/providers/*.js` 안에서만 처리한다 (`{ chat, complete, search, listModels }` 모양을 똑같이 맞춤).
@@ -154,7 +155,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | `createPersonaFromSearch({ name, source?, keywords?, onProgress?, signal?, config?, crossCheck? })` | `Promise<Record>` | 검색으로 만들기. `config` 는 쓸 회사 설정 (`configFor(id)`), 생략하면 지금 고른 회사. `crossCheck` 는 같이 조사할 다른 회사 설정 배열 (교차 검증) |
 | `createPersonaFromText({ name, source?, text, onProgress?, signal?, config?, crossCheck? })` | `Promise<Record>` | 설정 글로 만들기 |
 | `importPersonaJson(text)` / `exportPersonaJson(record)` | `Record` / `string` | 파일 가져오기·내보내기 |
-| `ensureSamples()` | `Promise<void>` | 처음 한 번 샘플(윤서) 넣기 |
+| `ensureSamples()` | `Promise<void>` | 샘플(윤서·한결, 자체 창작)을 샘플마다 한 번씩 넣기. 지운 샘플은 다시 안 생김 |
 | `validatePersona(p)` | `{ ok, errors[], warnings[] }` | |
 | `emptyPersona(name?, source?)` | 페르소나 | 양식 입력의 시작점 |
 | `buildPersonaPrompt(persona, purpose, userText)` | `string` | 대화용 설명문 (필요한 부분만) |
