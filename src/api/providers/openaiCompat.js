@@ -19,7 +19,12 @@ function base(cfg) {
 }
 
 function headers(cfg) {
-  return { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` }
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey.trim()}` }
+}
+
+function endpoint(cfg, path) {
+  // FactChat의 공식 경로는 끝에 /가 있다. POST 리디렉션을 피한다.
+  return `${base(cfg)}${path}${cfg.provider === 'factchat' ? '/' : ''}`
 }
 
 /** Gemini의 모델 목록은 "models/gemini-..." 형태라 앞부분을 뗀다 */
@@ -36,7 +41,7 @@ function body(cfg, model, messages, extra = {}) {
 export const openaiCompat = {
   /** 스트리밍 대화. 조각이 올 때마다 onChunk(조각), 끝나면 전체 텍스트 반환 */
   async chat({ cfg, model, system, messages, onChunk, signal }) {
-    const res = await request(`${base(cfg)}chat/completions`, {
+    const res = await request(endpoint(cfg, 'chat/completions'), {
       method: 'POST',
       headers: headers(cfg),
       body: JSON.stringify(body(cfg, model, [{ role: 'system', content: system }, ...messages], { stream: true })),
@@ -47,6 +52,7 @@ export const openaiCompat = {
     for await (const { data } of readSSE(res, signal)) {
       if (data === '[DONE]') break
       const j = tryJson(data)
+      if (j?.error) throw new AppError(ErrCode.API, j.error.message || '응답 생성 실패')
       const choice = j?.choices?.[0]
       const piece = choice?.delta?.content
       if (piece) {
@@ -56,6 +62,7 @@ export const openaiCompat = {
       if (choice?.finish_reason) finish = choice.finish_reason
     }
     if (!text && finish === 'content_filter') throw new AppError(ErrCode.REFUSED, '안전 필터로 답변이 차단됨')
+    if (!text) throw new AppError(ErrCode.PARSE, '빈 응답')
     return text
   },
 
@@ -63,7 +70,7 @@ export const openaiCompat = {
   async complete({ cfg, model, system, prompt, json, signal }) {
     const messages = [...(system ? [{ role: 'system', content: system }] : []), { role: 'user', content: prompt }]
     const extra = json ? { response_format: { type: 'json_object' } } : {}
-    const j = await requestJson(`${base(cfg)}chat/completions`, {
+    const j = await requestJson(endpoint(cfg, 'chat/completions'), {
       method: 'POST',
       headers: headers(cfg),
       body: JSON.stringify(body(cfg, model, messages, extra)),
@@ -114,7 +121,8 @@ export const openaiCompat = {
 
   async listModels(cfg) {
     const j = await requestJson(`${base(cfg)}models`, { headers: headers(cfg) })
-    return (j?.data || []).map((m) => cleanModel(m.id)).filter(Boolean)
+    if (!Array.isArray(j?.data)) throw new AppError(ErrCode.PARSE, '모델 목록 형식이 올바르지 않습니다')
+    return j.data.filter((m) => typeof m?.id === 'string').map((m) => cleanModel(m.id)).filter(Boolean)
   },
 }
 

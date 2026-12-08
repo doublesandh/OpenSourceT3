@@ -1,6 +1,6 @@
 // [곽수호] 화면 기본 동작 테스트 (테스트 모드)
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { App } from './App.jsx'
 import { saveConfig, saveProviderConfig, setTestMode, loadSettings } from '../common/config.js'
@@ -91,10 +91,11 @@ describe('회사별 키', () => {
       headers: { 'Content-Type': 'text/event-stream' },
     })
 
-  it('처음 설정: 회사 카드 3개, 하나라도 저장해야 시작할 수 있다', async () => {
+  it('처음 설정: 회사 카드 4개, 하나라도 저장해야 시작할 수 있다', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'gemini-3.8-flash' }] }), { status: 200 })))
     renderAt('/setup')
     expect(await screen.findByText('키를 하나 이상 넣으면 시작할 수 있어요')).toBeTruthy()
-    expect(screen.getAllByText('키를 넣지 않았어요')).toHaveLength(3)
+    expect(screen.getAllByText('키를 넣지 않았어요')).toHaveLength(4)
     expect(screen.getByText('OpenAI (ChatGPT) 저장')).toBeTruthy() // 처음엔 첫 카드가 펼쳐져 있음
     fireEvent.click(screen.getByText('Google Gemini'))
     fireEvent.change(screen.getByLabelText('API 키'), { target: { value: 'g-key' } })
@@ -105,6 +106,7 @@ describe('회사별 키', () => {
   })
 
   it('테스트 모드를 켜 둔 뒤 실제 키를 넣으면 그 회사가 기본이 된다 (더미 답변이 계속 나오지 않게)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'mini' }] }), { status: 200 })))
     renderAt('/setup')
     fireEvent.click(await screen.findByLabelText(/테스트 모드/))
     expect(loadSettings().current).toBe('test')
@@ -409,3 +411,67 @@ describe('캐릭터 만들기 중단', () => {
   })
 })
 
+
+// [담당: 곽수호] 키 저장 전에 확인하되, 회사별 저장과 기존 대화방 기능은 유지한다.
+describe('OpenAI·FactChat 연결 확인', () => {
+  const modelResponse = () => new Response(JSON.stringify({ data: [{ id: 'gpt-4o' }, { id: 'gpt-4o-mini' }] }), { status: 200 })
+
+  it.each([
+    ['OpenAI (ChatGPT)', 'openai', 'https://api.openai.com/v1/models'],
+    ['FactChat (팩트챗)', 'factchat', 'https://factchat-cloud.mindlogic.ai/v1/gateway/models/?type=llm'],
+  ])('%s 카드에 키만 입력하고 저장하면 모델이 자동 선택된다', async (name, provider, url) => {
+    saveProviderConfig('gemini', { apiKey: 'other-key', modelLight: 'gemini-3.8-flash' })
+    const mock = vi.fn(async () => modelResponse())
+    vi.stubGlobal('fetch', mock)
+    renderAt('/setup')
+    fireEvent.click(await screen.findByText(name))
+    fireEvent.change(screen.getByLabelText('API 키'), { target: { value: '  fake-key  ' } })
+    fireEvent.click(screen.getByText(`${name} 저장`))
+    await screen.findByText(`${name} 연결을 저장했어요.`)
+    expect(mock.mock.calls[0][0]).toBe(url)
+    expect(mock.mock.calls[0][1].headers.Authorization).toBe('Bearer fake-key')
+    expect(loadSettings().providers[provider]).toMatchObject({ apiKey: 'fake-key', modelLight: 'gpt-4o-mini', modelHeavy: 'gpt-4o' })
+    expect(loadSettings().providers.gemini).toMatchObject({ apiKey: 'other-key', modelLight: 'gemini-3.8-flash' })
+  })
+
+  it('인증 실패 시 저장된 회사별 키를 덮어쓰지 않는다', async () => {
+    saveProviderConfig('factchat', { apiKey: 'old-key', modelLight: 'gpt-4o' })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: 'bad key' } }), { status: 401 })))
+    renderAt('/setup')
+    fireEvent.click(await screen.findByText('FactChat (팩트챗)'))
+    fireEvent.change(screen.getByLabelText('API 키'), { target: { value: 'invalid-key' } })
+    fireEvent.click(screen.getByText('FactChat (팩트챗) 저장'))
+    expect((await screen.findByRole('alert')).textContent).toContain('API 키가 올바르지 않거나')
+    expect(loadSettings().providers.factchat.apiKey).toBe('old-key')
+  })
+
+  it('저장 중에는 수정·중복 제출을 막고, 카드를 닫으면 늦게 온 결과를 저장하지 않는다', async () => {
+    let finish
+    const mock = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+    vi.stubGlobal('fetch', mock)
+    renderAt('/setup')
+    await screen.findByText('OpenAI (ChatGPT) 저장')
+    const input = screen.getByLabelText('API 키')
+    fireEvent.change(input, { target: { value: 'fake-key' } })
+    const form = input.closest('form')
+    fireEvent.submit(form)
+    expect(input.closest('fieldset').disabled).toBe(true)
+    fireEvent.submit(form)
+    expect(mock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByText('OpenAI (ChatGPT)'))
+    await act(async () => { finish(modelResponse()) })
+    await waitFor(() => expect(screen.queryByText('연결 확인 중…')).toBeNull())
+    expect(loadSettings().providers.openai?.apiKey || '').toBe('')
+    expect(screen.queryByText('OpenAI (ChatGPT) 연결을 저장했어요.')).toBeNull()
+  })
+
+  it('FactChat에 대화 API로 쓸 수 있는 모델이 없으면 저장하지 않는다', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'gpt-5-pro', type: 'llm' }] }), { status: 200 })))
+    renderAt('/setup')
+    fireEvent.click(await screen.findByText('FactChat (팩트챗)'))
+    fireEvent.change(screen.getByLabelText('API 키'), { target: { value: 'fake-key' } })
+    fireEvent.click(screen.getByText('FactChat (팩트챗) 저장'))
+    expect((await screen.findByRole('alert')).textContent).toContain('대화용 모델이 없습니다')
+    expect(loadSettings().providers.factchat?.apiKey || '').toBe('')
+  })
+})

@@ -71,6 +71,10 @@ export function sortChatModels(list) {
  * OpenAI의 pro 모델(gpt-5-pro, o3-pro …)은 chat/completions 로 부를 수 없어서 목록에서도 뺀다.
  */
 export function chatModelsFor(provider, list) {
+  if (provider === 'factchat') {
+    // 서버에서 llm으로 조회하므로 낯선 회사 이름도 남기고, 다른 API 전용 모델만 뺀다.
+    return [...new Set(list)].filter((m) => !/(codex|instruct|^(?:gpt-|o\d).*?-pro\b)/i.test(m)).sort(compareVersionDesc)
+  }
   const sorted = sortChatModels(list)
   if (provider !== 'openai') return sorted
   const usable = sorted.filter((m) => !/-pro\b/i.test(m))
@@ -109,6 +113,12 @@ export function recommendModels(provider, list) {
   }
   if (provider === 'claude') {
     return { light: first(has(/haiku/i)), heavy: first(has(/sonnet/i), has(/opus/i)) }
+  }
+  if (provider === 'factchat') {
+    return {
+      light: first(has(/mini|flash|haiku|luna|lite/i)),
+      heavy: first(has(/^gpt-(?!.*(?:mini|nano|luna))/i), has(/sonnet/i), has(/gemini.*pro/i)),
+    }
   }
   return { light: sorted[0] || '', heavy: sorted[0] || '' }
 }

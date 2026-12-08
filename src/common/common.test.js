@@ -38,8 +38,8 @@ describe('사용 목적', () => {
 })
 
 describe('AI 회사', () => {
-  it('3개 회사 + 테스트 모드', () => {
-    expect(listProviders().map((p) => p.id)).toEqual(['openai', 'gemini', 'claude', 'test'])
+  it('4개 회사 + 테스트 모드', () => {
+    expect(listProviders().map((p) => p.id)).toEqual(['openai', 'factchat', 'gemini', 'claude', 'test'])
     expect(getProvider('claude').api).toBe('anthropic')
     expect(getProvider('nope')).toBeNull()
   })
@@ -49,6 +49,20 @@ describe('설정 저장', () => {
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
+  })
+  it('OpenAI와 FactChat 키를 분리 보관하고 전환해도 유지한다', () => {
+    saveProviderConfig('openai', { apiKey: 'fake-openai-key', modelLight: 'gpt-4o-mini' })
+    saveProviderConfig('factchat', { apiKey: 'fake-factchat-key', modelLight: 'gemini-2.5-flash', modelHeavy: 'claude-sonnet-4-6' })
+    expect(configuredProviders()).toEqual(['openai', 'factchat'])
+    setCurrentProvider('factchat')
+    expect(loadConfig()).toMatchObject({ provider: 'factchat', apiKey: 'fake-factchat-key', modelHeavy: 'claude-sonnet-4-6' })
+    setCurrentProvider('openai')
+    expect(loadConfig().apiKey).toBe('fake-openai-key')
+    expect(configFor('factchat').apiKey).toBe('fake-factchat-key')
+    expect(localStorage.getItem('ost3.config')).not.toContain('fake-')
+    clearApiKey('factchat')
+    expect(configuredProviders()).toEqual(['openai'])
+    expect(configFor('openai').apiKey).toBe('fake-openai-key')
   })
   it('키 기억하기를 켜면 localStorage, 끄면 sessionStorage에만', () => {
     saveConfig({ provider: 'openai', apiKey: 'sk-1', modelLight: 'a', rememberKey: true })

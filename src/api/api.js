@@ -25,6 +25,7 @@ import { loadHistory, appendMessages, recentMessages, getChat } from '../memory/
 import { openaiCompat } from './providers/openaiCompat.js'
 import { anthropic } from './providers/anthropic.js'
 import { testProvider } from './providers/test.js'
+import { factchat } from './providers/factchat.js'
 
 /**
  * 모든 대화 요청 맨 앞에 들어가는 고정 안전 지시문 (사용자가 바꾸거나 끌 수 없음).
@@ -37,7 +38,7 @@ export const SAFETY_PROMPT =
   '이런 요청을 받으면 캐릭터의 말투를 유지한 채 자연스럽게 거절하고 다른 이야기로 이끈다. ' +
   '사용자가 자신이나 남을 해칠 위험이 보이면 진지하게 걱정하고 전문 도움을 권한다.'
 
-const IMPLS = { 'openai-compat': openaiCompat, anthropic, test: testProvider }
+const IMPLS = { 'openai-compat': openaiCompat, factchat, anthropic, test: testProvider }
 
 function resolve(config) {
   const cfg = config || loadConfig()
@@ -217,8 +218,9 @@ export async function apiListModels(config) {
   const cfg = config || loadConfig()
   const impl = IMPLS[getProvider(cfg.provider)?.api]
   if (!impl) throw new AppError(ErrCode.NOT_CONFIGURED, 'AI 회사를 먼저 고르세요')
-  if (cfg.provider !== 'test' && !cfg.apiKey) throw new AppError(ErrCode.NOT_CONFIGURED, 'API 키를 먼저 입력하세요')
+  if (cfg.provider !== 'test' && !cfg.apiKey?.trim()) throw new AppError(ErrCode.NOT_CONFIGURED, 'API 키를 먼저 입력하세요')
   const list = await impl.listModels(cfg)
+  if (cfg.provider !== 'test' && !list.length) throw new AppError(ErrCode.API, '이 키로 사용할 수 있는 모델이 없습니다. API 권한을 확인하세요.')
   return [...new Set(list)].sort()
 }
 

@@ -1,15 +1,15 @@
 /*
- * ProviderSetup.jsx — AI 연결 설정: 회사별 카드 (OpenAI·Gemini·Claude)
+ * ProviderSetup.jsx — AI 연결 설정: 회사별 카드 (OpenAI·FactChat·Gemini·Claude)
  * [담당: 곽수호]   첫 설정 화면과 설정 화면에서 같이 쓴다.
  *
  * 카드마다 키 발급 안내 → 키 입력 → 모델 고르기 → 저장. 회사마다 따로 저장되고,
  * 대화·캐릭터 만들기 화면에서 키를 넣은 회사 중 하나를 골라 쓴다.
  * 맨 아래 공통 옵션: 키 기억하기, 계정에도 저장(로그인한 경우), 테스트 모드.
  */
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { listProviders } from '../../common/providers.js'
 import { configFor, isConfigured, saveProviderConfig, clearApiKey, setRememberKey, setTestMode, setCurrentProvider, currentProvider } from '../../common/config.js'
-import { errorMessage } from '../../common/errors.js'
+import { AppError, ErrCode, errorMessage } from '../../common/errors.js'
 import { apiListModels } from '../../api/api.js'
 import { useApp } from '../AppContext.jsx'
 import { Icon } from './Icons.jsx'
@@ -50,9 +50,13 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
   const [showKey, setShowKey] = useState(false)
   const [models, setModels] = useState([])
   const [loadingModels, setLoadingModels] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const listId = useId()
   const loadSeq = useRef(0) // 불러오는 중에 키를 바꾸면 늦게 온 결과를 버리기 위한 번호
+  const savingRef = useRef(false)
+  // 카드를 접거나 화면을 떠난 뒤 끝난 요청은 설정을 저장하지 않는다.
+  useEffect(() => () => { loadSeq.current++ }, [])
 
   const set = (patch) => {
     setError('')
@@ -60,6 +64,7 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
   }
 
   async function loadModels() {
+    if (savingRef.current) return
     const seq = ++loadSeq.current
     setLoadingModels(true)
     setError('')
@@ -67,6 +72,7 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
       const raw = await apiListModels({ ...saved, ...draft, provider: p.id })
       if (seq !== loadSeq.current) return // 그사이 키를 바꿨으면 버림
       const list = chatModelsFor(p.id, raw) // 대화용 모델만, 최신 순
+      if (!list.length) throw new AppError(ErrCode.API, '이 키로 사용할 수 있는 대화용 모델이 없습니다.')
       setModels(list)
       // 비어 있거나, 목록에는 있지만 대화용이 아닌 모델(예: 음악 모델)이면 추천값으로 바꾼다.
       // 목록에 없는 이름은 사용자가 직접 쓴 별칭일 수 있어서 그대로 둔다.
@@ -81,20 +87,42 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
     }
   }
 
-  function save(e) {
+  async function save(e) {
     e.preventDefault()
-    if (!isConfigured({ provider: p.id, ...draft })) {
-      setError('API 키와 모델 이름(적어도 하나)을 입력해 주세요.')
-      return
+    if (savingRef.current) return
+    savingRef.current = true
+    const seq = ++loadSeq.current
+    setLoadingModels(false)
+    setSaving(true)
+    setError('')
+    try {
+      const config = { ...saved, ...draft, provider: p.id, apiKey: draft.apiKey.trim() }
+      const raw = await apiListModels(config)
+      if (seq !== loadSeq.current) return
+      const list = chatModelsFor(p.id, raw)
+      if (!list.length) throw new AppError(ErrCode.API, '이 키로 사용할 수 있는 대화용 모델이 없습니다.')
+      const rec = recommendModels(p.id, list)
+      // 직접 입력한 별칭은 남기고, 빈 칸이나 대화용이 아닌 모델만 추천값으로 바꾼다.
+      const keep = (v) => v && (list.includes(v) || !raw.includes(v))
+      const next = { apiKey: config.apiKey, modelLight: keep(draft.modelLight) ? draft.modelLight : rec.light, modelHeavy: keep(draft.modelHeavy) ? draft.modelHeavy : rec.heavy }
+      if (!isConfigured({ provider: p.id, ...next })) {
+        setError('API 키와 모델 이름(적어도 하나)을 입력해 주세요.')
+        return
+      }
+      updateSettings(() => {
+        const hadCurrent = currentProvider()
+        saveProviderConfig(p.id, next)
+        // 처음 넣은 회사는 바로 "지금 고른 회사"로 (테스트 모드였어도 실제 키가 생기면 그쪽으로)
+        if (!hadCurrent || hadCurrent === 'test') setCurrentProvider(p.id)
+      })
+      toast(`${p.name} 연결을 저장했어요.`)
+      onSaved?.(p.id)
+    } catch (e) {
+      if (seq === loadSeq.current) setError(errorMessage(e))
+    } finally {
+      savingRef.current = false
+      if (seq === loadSeq.current) setSaving(false)
     }
-    updateSettings(() => {
-      const hadCurrent = currentProvider()
-      saveProviderConfig(p.id, draft)
-      // 처음 넣은 회사는 바로 "지금 고른 회사"로 (테스트 모드였어도 실제 키가 생기면 그쪽으로)
-      if (!hadCurrent || hadCurrent === 'test') setCurrentProvider(p.id)
-    })
-    toast(`${p.name} 연결을 저장했어요.`)
-    onSaved?.(p.id)
   }
 
   function removeKey() {
@@ -107,6 +135,7 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
 
   return (
         <form id={fieldId} onSubmit={save} className="space-y-5 border-t border-stone-200 p-4 dark:border-stone-800">
+          <fieldset disabled={saving} className="min-w-0 space-y-5">
           <div className="rounded-2xl bg-stone-100 p-4 text-sm dark:bg-stone-800/60">
             <p className="mb-2 font-semibold">{p.name} API 키 발급 방법</p>
             <ol className="space-y-1 text-stone-600 dark:text-stone-400">
@@ -137,6 +166,7 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
                 onChange={(e) => {
                   loadSeq.current++ // 키를 바꾸면 이전 키로 불러오던 목록은 버린다
                   setLoadingModels(false)
+                  setModels([])
                   set({ apiKey: e.target.value.trim() })
                 }}
                 placeholder="붙여 넣기"
@@ -193,13 +223,14 @@ function ProviderForm({ id: fieldId, provider: p, saved, onSaved }) {
           )}
 
           <div className="flex flex-wrap gap-2">
-            <button className="btn btn-primary flex-1">{p.name} 저장</button>
+            <button className="btn btn-primary flex-1">{saving ? '연결 확인 중…' : `${p.name} 저장`}</button>
             {saved.apiKey && (
               <button type="button" className="btn btn-ghost" onClick={removeKey}>
                 키 지우기
               </button>
             )}
           </div>
+          </fieldset>
         </form>
   )
 }

@@ -25,7 +25,7 @@ const TEST_ID = 'test'
 /**
  * 회사 하나의 연결 설정. api 모듈이 받는 모양 (예전과 같음)
  * @typedef {object} AppConfig
- * @property {string} provider   'openai' | 'gemini' | 'claude' | 'test'
+ * @property {string} provider   'openai' | 'factchat' | 'gemini' | 'claude' | 'test'
  * @property {string} apiKey
  * @property {string} modelLight 일상 대화용 저비용 모델
  * @property {string} modelHeavy 인격 생성·복잡한 작업용 고성능 모델

@@ -56,7 +56,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 
 ```js
 /** AppConfig — 회사 하나의 연결 설정 (api 모듈이 받는 모양) */
-{ provider: 'openai'|'gemini'|'claude'|'test', apiKey, modelLight, modelHeavy, temperature: number|null, rememberKey: boolean }
+{ provider: 'openai'|'factchat'|'gemini'|'claude'|'test', apiKey, modelLight, modelHeavy, temperature: number|null, rememberKey: boolean }
 
 /** Settings — 회사별 전체 설정. 키는 rememberKey 에 따라 localStorage / sessionStorage 'ost3.apiKeys' 에 따로 저장 */
 { current: 마지막에 고른 회사, providers: { openai: { apiKey, modelLight, modelHeavy }, ... }, temperature, rememberKey, testMode }
@@ -83,6 +83,7 @@ storage.* 는 항상 브라우저(IndexedDB)에 먼저 저장하고, 로그인�
 | 회사 | 대화·JSON | 웹 검색 |
 |---|---|---|
 | OpenAI | `chat/completions` (스트리밍) | Responses API + `web_search` 도구 |
+| FactChat | OpenAI 호환 `chat/completions/` | Exa 검색 + 고성능 모델로 정리 |
 | Gemini | OpenAI 호환 `chat/completions` | `generateContent` + `google_search` 도구 |
 | Claude | Messages API (`anthropic-dangerous-direct-browser-access` 헤더) | `web_search` 도구 (콘솔에서 켜야 함) |
 | 테스트 | 더미 답변 | 더미 결과 |

@@ -86,7 +86,10 @@ beforeEach(async () => {
   })
 })
 
-afterEach(() => cleanup()) // 마지막 테스트의 화면도 내린다 (테스트 환경이 닫힌 뒤 그리기 오류 방지)
+afterEach(() => {
+  cleanup() // 마지막 테스트의 화면도 내린다 (테스트 환경이 닫힌 뒤 그리기 오류 방지)
+  vi.unstubAllGlobals()
+})
 
 describe('처음 시작 화면', () => {
   it('처음 열면 시작 화면 → 로그인 없이 써 보기 → 홈, 다음부터는 바로 홈', async () => {
@@ -256,6 +259,7 @@ describe('설정 → 계정', () => {
   })
 
   it('AI 연결 저장: 계정에 키가 없으면 "계정에도 저장"이 켜져 있어 비밀번호 창이 뜬다', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: KEY_CFG.modelLight }, { id: KEY_CFG.modelHeavy }] }), { status: 200 })))
     saveConfig({ ...KEY_CFG, rememberKey: true })
     renderAt('/settings')
     await screen.findByText(/저장된 키가 없어요/) // 계정 정보를 받은 뒤에만 기본으로 켠다
@@ -267,6 +271,7 @@ describe('설정 → 계정', () => {
   })
 
   it('AI 연결 저장: 계정에 이미 키가 있으면 기본으로 끄고, 저장해도 비밀번호 창이 안 뜬다', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: KEY_CFG.modelLight }, { id: KEY_CFG.modelHeavy }] }), { status: 200 })))
     vault.info = savedInfo()
     saveConfig({ ...KEY_CFG, rememberKey: true })
     renderAt('/settings')

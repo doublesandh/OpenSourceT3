@@ -120,3 +120,11 @@ describe('회사별 추천', () => {
     expect(recommendModels('openai', [])).toEqual({ light: '', heavy: '' })
   })
 })
+
+it('FactChat: 다른 회사 LLM을 남기고 저비용·고성능 추천을 구분한다', () => {
+  const models = ['gpt-4o', 'gpt-4o-mini', 'grok-4', 'solar-pro3', 'google/gemma-4-31B-it', 'gpt-5-pro', 'gpt-5-codex', 'o3-pro']
+  expect(chatModelsFor('factchat', models)).toEqual(expect.arrayContaining(['grok-4', 'solar-pro3', 'google/gemma-4-31B-it']))
+  for (const unsupported of ['gpt-5-pro', 'gpt-5-codex', 'o3-pro']) expect(chatModelsFor('factchat', models)).not.toContain(unsupported)
+  expect(recommendModels('factchat', models)).toEqual({ light: 'gpt-4o-mini', heavy: 'gpt-4o' })
+  expect(recommendModels('factchat', ['gpt-5-pro', 'o3-pro'])).toEqual({ light: '', heavy: '' })
+})
